@@ -471,7 +471,9 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
     an.kernel = pm.names.get(start_pc, pm.symbol)  # the function the waves enter, not the lowest one of the object
     var tl_lane = List[Int](length=32, fill=-1)  # by wave slot: timeline lane (-1: none, or past the cap)
     var tl_last = List[Int](length=32, fill=-1)  # and the index of its last timeline entry
-    var dump_w = atol(getenv("WAVEWAIT_PACKETS", "-1"), 10)  # debug: print this wave's packets and the pc each lands on
+    var dump_s = getenv("WAVEWAIT_PACKETS", "-1")  # debug: print the packets of one wave slot (a number) or of every walked wave (all)
+    var dump_all = dump_s == "all"
+    var dump_w = -1 if dump_all else atol(dump_s, 10)
     var only_w = atol(getenv("WAVEWAIT_ONLY", "-1"), 10)  # check: walk one wave slot (never two waves alive at once)
     var keep = Dict[Int, Bool]()
     for k in starts:
@@ -544,6 +546,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                 prev[w] = -1
                 prev_d[w] = 0
                 an.waves += 1
+                if dump_all or w == dump_w:
+                    print("WAVE t=" + String(p.time) + " w=" + String(w) + " start")
                 if an.lanes < tl_cap:
                     tl_lane[w] = an.lanes
                     an.lanes += 1
@@ -595,8 +599,6 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                         pc[w] = -1
                         alive_n -= 1
                         continue
-                    if w == dump_w:
-                        print("PKT t=" + String(p.time) + " kind " + String(p.kind) + " op " + hex(opv) + " class " + cname(cb) + (" ok " if found else " MISS ") + hex(a) + " " + pm.text[a])
                     start = a if start < 0 else start
                     var d = p.time - last[w]
                     var ch = d  # charged delta: the wait keeps the cycles it held
@@ -606,6 +608,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                         var li = tl_last[w]
                         if li >= 0:
                             an.tl_cyc[li] = an.tl_cyc[li] + (d - 1)
+                    if dump_all or w == dump_w:  # slot, time, cycles since the wave's last issue, charged cycles, where it landed
+                        print("PKT t=" + String(p.time) + " w=" + String(w) + " d=" + String(d) + " c=" + String(ch) + " pc=" + hex(a) + " sz=" + String(flat(fl.size, f0, a)) + " op=" + hex(opv) + " class=" + cname(cb) + (" ok " if found else " MISS ") + pm.text[a])
                     tab.add(a, d, ch)
                     var x = g - g_last[w]
                     g_last[w] = g

@@ -1,0 +1,5 @@
+kernel                             cycles  waves  top cause        open  mism  dispatch
+saxpy                               38743      8  wave start         0     0  1
+__amd_rocclr_fillBufferAligned          0      0  -                  0     0  2
+
+2 dispatches, 38743 cycles

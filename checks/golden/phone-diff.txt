@@ -1,0 +1,10 @@
+kernel window 4237 -> 4807 us (13%)
+busy cycles 4033513 -> 2401037 (-40%)
+cause    old%   new%   cycles/us old -> new
+alu         64%    19%      1595 -> 136
+efu          0%     0%         0 -> 0
+mem          1%    43%        39 -> 299
+fetch       14%     5%       370 -> 41
+dep          5%     4%       127 -> 33
+branch       5%     0%       130 -> 0
+idle         9%    26%       226 -> 186

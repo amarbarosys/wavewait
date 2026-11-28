@@ -173,6 +173,8 @@ struct Table(Movable):
     var ctotal: List[Int]
     var cpeak: List[Int]
     var exposed: List[Int]  # SIMD idle cycles charged here, in XL units
+    var ord: List[Int32]  # flat by pc: the row's ordinal in `order`
+    var cc: List[Int]  # charged cycles by row ordinal * NCAUSE + cause: the cause of every issue, summed
     var bmin: Dict[Int, Int]  # taken branch pc -> min / max times one ended wave took it (not-taken: op 4, not counted)
     var bmax: Dict[Int, Int]
 
@@ -185,27 +187,34 @@ struct Table(Movable):
         self.ctotal = List[Int](length=n, fill=0)
         self.cpeak = List[Int](length=n, fill=0)
         self.exposed = List[Int](length=n, fill=0)
+        self.ord = List[Int32](length=n, fill=0)
+        self.cc = List[Int]()
         self.bmin = Dict[Int, Int]()
         self.bmax = Dict[Int, Int]()
 
     def i(self, a: Int) -> Int:
         return (a - self.first) >> 2
 
-    def add(mut self, a: Int, d: Int, c: Int):
+    def add(mut self, a: Int, d: Int, c: Int, z: Int):
         var i = self.i(a)
         if self.count[i] == 0:
+            self.ord[i] = Int32(len(self.order))
             self.order.append(a)
             self.peak[i] = d
             self.cpeak[i] = c
+            for _ in range(NCAUSE):
+                self.cc.append(0)
+        self.cc[Int(self.ord[i]) * NCAUSE + z] += c
         self.total[i] += d
         self.count[i] += 1
         self.peak[i] = max(self.peak[i], d)
         self.ctotal[i] += c
         self.cpeak[i] = max(self.cpeak[i], c)
 
-    def charge(mut self, a: Int, extra: Int, own: Int):
-        """Add held cycles to the wait's sample already counted (own = what the wait itself took to issue)."""
+    def charge(mut self, a: Int, extra: Int, own: Int, z: Int):
+        """Add held cycles to the wait's sample already counted (own = what the wait itself took to issue), under the wait's cause z."""
         var i = self.i(a)
+        self.cc[Int(self.ord[i]) * NCAUSE + z] += extra
         self.ctotal[i] += extra
         self.cpeak[i] = max(self.cpeak[i], own + extra)
 
@@ -266,6 +275,7 @@ def fits(c: String, t: String) -> Bool:
 comptime WAIT = 1 << 8  # s_waitcnt / s_barrier: holds the wave, the next issue pays for it
 comptime CODE_END = 1 << 9  # s_code_end: no wave runs there
 comptime REGOP = 1 << 10  # the instruction computes a jump target (regops holds how)
+comptime LINE = 1 << 11  # the instruction starts or crosses a 128 B code line (a cold line costs a fetch)
 comptime HAS = 1 << 14
 comptime DELAY = 1 << 15
 
@@ -289,6 +299,7 @@ struct Flat(Movable):
     var mask: List[UInt16]  # which packet classes fit the instruction there, and the WAIT/CODE_END/REGOP/HAS/DELAY bits
     var size: List[UInt8]
     var regop: List[UInt16]  # sgpr << 3 | PC_* (0: none)
+    var kind: List[UInt8]  # text_cause
 
     def __init__(out self, ref pm: Pcmap) raises:
         var top = pm.first
@@ -298,6 +309,7 @@ struct Flat(Movable):
         self.mask = List[UInt16](length=n, fill=0)
         self.size = List[UInt8](length=n, fill=0)
         self.regop = List[UInt16](length=n, fill=0)
+        self.kind = List[UInt8](length=n, fill=0)
         for it in pm.text.items():
             var t = it.value
             var v = HAS | (DELAY if t.startswith("s_delay_alu") else 0) | (WAIT if is_wait(t) else 0) | (CODE_END if t.startswith("s_code_end") else 0)
@@ -305,11 +317,15 @@ struct Flat(Movable):
                 if fits(String(CLASSES[byte=i]), t):
                     v |= 1 << i
             var k = (it.key - pm.first) // 4
+            var sz = pm.size[it.key]
+            if it.key % 128 == 0 or it.key // 128 != (it.key + sz - 1) // 128:
+                v |= LINE
+            self.kind[k] = UInt8(text_cause(t))
             if it.key in pm.regop:
                 v |= REGOP
                 self.regop[k] = UInt16(pm.regop[it.key])
             self.mask[k] = UInt16(v)
-            self.size[k] = UInt8(pm.size[it.key])
+            self.size[k] = UInt8(sz)
 
 
 def lit(t: String) raises -> Int:
@@ -333,31 +349,38 @@ def is_wait(t: String) -> Bool:
     return t.startswith("s_waitcnt") or t.startswith("s_barrier")
 
 
-def cause(t: String, avg_x10: Int, is_first: Bool, pc: Int, size: Int) -> String:
-    """Cause of an instruction's cost after waits are charged to themselves (gfx1100 timing in rdna3-sqtt-emu)."""
-    if is_first:
-        return "wave start"  # front-end fetch: ~416 cycles on WGP 0, ~739 on WGP 3
+comptime NCAUSE = 13  # the causes below; WAVE_START .. VMEM_ISSUE are what an instruction's text says, the rest the walk decides per issue
+comptime WAVE_START = 0
+comptime BARRIER = 4
+comptime DEPCTR = 5
+comptime FETCH = 10
+comptime ISSUE_WAIT = 11
+comptime ISSUE = 12
+
+
+def cause_names() -> List[String]:
+    return ["wave start", "mem", "lds/smem", "mem+lds/smem", "barrier", "depctr", "valu dep", "lds queue", "salu dep", "vmem issue", "fetch", "issue wait", "issue"]
+
+
+def text_cause(t: String) -> Int:
+    """The cause an instruction's text names: a wait keeps it for every cycle it holds the wave, any other one only
+    when the walk finds no better (see analyze_paths)."""
     if t.startswith("s_barrier"):
-        return "barrier"
+        return BARRIER
     if t.startswith("s_waitcnt_depctr"):
-        return "depctr"
+        return DEPCTR
     if t.startswith("s_waitcnt"):
         var vm = "vmcnt" in t or "vscnt" in t
         var lgkm = "lgkmcnt" in t
-        return "mem+lds/smem" if vm and lgkm else ("mem" if vm else "lds/smem")
-    if avg_x10 >= 1500 and (pc % 128 == 0 or pc // 128 != (pc + size - 1) // 128):
-        return "fetch"  # first use of a 128 B code line (Mojo gemv8: 83% of cycles cold, 3% warm)
-    if avg_x10 >= 4000:
-        return "issue wait"  # long wait with no memory or fetch cause: waves queued for the SIMD
-    if avg_x10 <= 80:
-        return "issue"
+        return 3 if vm and lgkm else (1 if vm else 2)
     if t.startswith("v_"):
-        return "valu dep"
+        return 6
     if t.startswith("ds_"):
-        return "lds queue"
+        return 7
     if t.startswith("s_"):
-        return "salu dep"
-    return "vmem issue"
+        return 8
+    return 9
+
 
 def read_pcmap(path: String) raises -> Pcmap:
     """Read pcmap.tsv: pc, size, first dword, text (one instruction per line)."""
@@ -464,7 +487,6 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
     ref fit = fl.mask
     var f0 = pm.first
     var tab = Table(f0, len(fit))
-    var start = -1  # pc of the first traced instruction
     var mismatches = 0
     var an = Analysis()
     an.dir = label
@@ -515,6 +537,10 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         # share summed over time (XL units), a wave takes g - g_last when it issues, charged where the cycles go
         var g = 0
         var g_last = List[Int](length=32, fill=0)  # by wave slot (5 bits): no hashing per issue
+        # issue wait: iss counts the cycles in which the SIMD issued anything; iss_last[w] is its value just after the
+        # wave's own last issue, so iss - iss_last[w] is the cycles other waves issued in since
+        var iss = 0
+        var iss_last = List[Int](length=32, fill=0)
         var t_prev = -1
         var issued = False  # an instruction issued at t_prev (its cycle is not idle)
         var idle_n = 0
@@ -537,9 +563,11 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     occ_max = max(occ_max, k)
                     g += idle * (XL // k)
                 t_prev = p.time
+                iss += 1 if issued else 0
                 issued = False
             if p.kind == WAVESTART and p.unit() == tu and (only_w < 0 or w == only_w) and (not starts or (w << 40 | p.time) in keep):
                 g_last[w] = g
+                iss_last[w] = iss
                 alive_n += 1 if pc[w] < 0 else 0
                 pc[w] = start_pc
                 last[w] = p.time
@@ -599,18 +627,29 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                         pc[w] = -1
                         alive_n -= 1
                         continue
-                    start = a if start < 0 else start
                     var d = p.time - last[w]
                     var ch = d  # charged delta: the wait keeps the cycles it held
                     if prev[w] >= 0 and at(fit, f0, prev[w]) & WAIT and d > 1:
-                        tab.charge(prev[w], d - 1, prev_d[w])  # the wait held the wave; the instruction itself issued in 1
+                        tab.charge(prev[w], d - 1, prev_d[w], flat(fl.kind, f0, prev[w]))  # the wait held the wave; the instruction itself issued in 1
                         ch = 1
                         var li = tl_last[w]
                         if li >= 0:
                             an.tl_cyc[li] = an.tl_cyc[li] + (d - 1)
                     if dump_all or w == dump_w:  # slot, time, cycles since the wave's last issue, charged cycles, where it landed
                         print("PKT t=" + String(p.time) + " w=" + String(w) + " d=" + String(d) + " c=" + String(ch) + " pc=" + hex(a) + " sz=" + String(flat(fl.size, f0, a)) + " op=" + hex(opv) + " class=" + cname(cb) + (" ok " if found else " MISS ") + pm.text[a])
-                    tab.add(a, d, ch)
+                    var z = flat(fl.kind, f0, a)  # the cause of this issue: the first of a wave is its start, a wait keeps its text,
+                    if prev[w] < 0:  # a short one is an issue, a long one on a cold code line a fetch, one while other waves
+                        z = WAVE_START  # kept the SIMD busy half of the cycles since this wave's last issue a queue wait,
+                    elif am & WAIT:  # else what the text says
+                        pass
+                    elif ch <= 8:
+                        z = ISSUE
+                    elif ch >= 150 and am & LINE:
+                        z = FETCH
+                    elif 2 * (iss - iss_last[w]) >= d - 1:
+                        z = ISSUE_WAIT
+                    tab.add(a, d, ch, z)
+                    iss_last[w] = iss + 1  # this cycle counts once it closes
                     var x = g - g_last[w]
                     g_last[w] = g
                     var xa = prev[w] if ch < d else a
@@ -675,6 +714,7 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
             print("FAIL trace: no instruction packets for the traced SIMD (capture with SQTT_WGP_PROBE=3)")
             exit(1)
         return an^
+    var names = cause_names()
     for a in tab.order:
         var r = Row(a, pm.size[a], pm.text[a])
         r.waves = tab.count[tab.i(a)]
@@ -686,10 +726,16 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         r.bmin = tab.bmin.get(a, -1)
         r.bmax = tab.bmax.get(a, -1)
         an.xgrand += r.xsum
-        r.cause = cause(r.text, tab.ctotal[tab.i(a)] * 10 // tab.count[tab.i(a)], a == start, a, pm.size[a])
+        var o = Int(tab.ord[tab.i(a)]) * NCAUSE
+        var best = 0
+        for z in range(NCAUSE):  # the row's cause: the one holding most of its cycles (the first of equals)
+            if tab.cc[o + z] > tab.cc[o + best]:
+                best = z
+            if tab.cc[o + z]:
+                an.by_cause[names[z]] = an.by_cause.get(names[z], 0) + tab.cc[o + z]
+        r.cause = names[best]
         an.rows.append(r)
         an.idx[a] = len(an.rows) - 1
-        an.by_cause[r.cause] = an.by_cause.get(r.cause, 0) + tab.ctotal[tab.i(a)]
         var f_at = -1  # the function holding a: the highest start at or below it
         for s in pm.names.keys():
             f_at = s if s <= a and s > f_at else f_at

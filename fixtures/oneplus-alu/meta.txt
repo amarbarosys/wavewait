@@ -1,0 +1,6 @@
+dev	oneplus
+model	HD1913
+gen	a6xx
+kernel	alu.cl
+n	5
+mb	1

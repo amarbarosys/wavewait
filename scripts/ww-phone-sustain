@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# ww-phone-sustain DEV OUT K.cl [SECS=60] [N=20] [-- WWK_ARGS]: sustained run of one OpenCL kernel with energy, oneplus only.
+# No KGSL counter is reserved (empty list), so the long window is safe (docs/DEVICES.md Safety rules: never counters around a long kernel).
+# Phone side (detached, polled: every adb call stays under `timeout 90`): cool down to $COOL (default 42000 = 42 C on
+# gpuss-0-usr, 120 s cap), IDLE seconds of samples (default 15), then `wwk ... sus=SECS` under the same ~4 Hz sampler:
+# battery current (mA, + = discharge) and voltage (mV) from the PMIC thermal zones pm8150b-ibat-lvl0 / -vbat-lvl0
+# (readable without root; the power_supply nodes are not), and the GPU temperature.
+# Prints: runs/s over the first and the last 10 s (throttle), W idle and run, mJ/run = (W_run - W_idle) / runs per s.
+# Limits: ibat moves in 78 mA steps and is noisy (a mean of ~200 samples; sd printed); the delta is system power only
+# while the USB input is constant: the receipt carries the charger mV at the end of the idle window and in the middle
+# of the run (equal = same input current), and an idle power near the port limit (oneplus on a 500 mA port: about
+# -1.5 W) says the input was already at its limit. A battery at 100 % tapers its charge and the idle window reads
+# too high (-0.5 W): run a discarded stint first. The receipt also counts scrcpy processes on the phone.
+set -euo pipefail
+[ $# -ge 3 ] || { echo "FAIL args: ww-phone-sustain DEV OUT K.cl [SECS=60] [N=20] [-- WWK_ARGS]" >&2; exit 2; }
+dev=$1 out=$2 k=$3; shift 3; secs=60 n=20
+[ "${1:-}" != -- ] && [ $# -gt 0 ] && { secs=$1; shift; }; [ "${1:-}" != -- ] && [ $# -gt 0 ] && { n=$1; shift; }; [ "${1:-}" = -- ] && shift; extra="$*"
+here=$(cd "$(dirname "$0")/.." && pwd)
+[ "$dev" = oneplus ] || { echo "FAIL device: '$dev' (the PMIC zones are checked on oneplus only)" >&2; exit 2; }
+serial=$(adb devices -l | awk '/model:HD1913/ {print $1; exit}')
+[ -n "$serial" ] || { echo "FAIL adb: $dev (HD1913) not attached" >&2; exit 1; }
+ndk=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
+[ "$here/build/wwk" -nt "$here/tools/wwk.c" ] || (cd "$here" && "$ndk" -O2 -Wall -I "${KGSL_H:-$here/assets/adreno}" tools/wwk.c -o build/wwk -ldl) || { echo "FAIL build: wwk" >&2; exit 1; }
+A() { timeout "$1" adb -s "$serial" "${@:2}" 9>&-; }  # 9>&-: an adb call that has to start the adb server would hand it the phone lock for good
+mkdir -p "$out" ~/.cache/corewait; exec 9> ~/.cache/corewait/phone-"$serial".lock; flock -w "${LOCK_WAIT:-900}" 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+t=/data/local/tmp/ww b=$(basename "$k")
+note() { command -v phone-notify >/dev/null && timeout 30 phone-notify "$serial" wavewait "$1" wavewait >/dev/null 2>&1 9>&- || true; }  # tell the person holding the phone
+note "GPU energy run running on this phone: please leave it alone"; trap 'note "GPU energy run done"' EXIT
+cat > "$out/sus.sh" <<E
+cd $t; rm -f sus.done sus.txt sus.tsv
+z() { for d in /sys/class/thermal/thermal_zone*; do [ "\$(cat \$d/type 2>/dev/null)" = "\$1" ] && { echo \$d/temp; return; }; done; }
+I=\$(z pm8150b-ibat-lvl0); V=\$(z pm8150b-vbat-lvl0); G=\$(z gpuss-0-usr)
+[ -n "\$I" ] && [ -n "\$V" ] && [ -n "\$G" ] || { echo "FAIL zones" > sus.done; exit 1; }
+s() { echo "\$1 \$SECONDS \$(cat \$I) \$(cat \$V) \$(cat \$G)" >> sus.tsv; }
+cv() { dumpsys battery | grep -m1 'Charger voltage' | tr -dc 0-9; }
+i=0; while [ "\$(cat \$G)" -gt ${COOL:-42000} ] && [ \$i -lt 240 ]; do sleep 0.5; i=\$((i+1)); done
+echo "cool \$SECONDS \$(cat \$G) 0 0" >> sus.tsv
+e=\$((SECONDS + ${IDLE:-15})); while [ \$SECONDS -lt \$e ]; do s idle; sleep 0.1; done; ci=\$(cv); cr=
+WWK_LONG=1 timeout $((secs + 30)) ./wwk run $b $n 1 k.bin empty.list $extra sus=$secs > /dev/null 2> sus.txt &
+p=\$!; m=\$((SECONDS + $((secs / 2 + 3)))); while kill -0 \$p 2>/dev/null; do s run; sleep 0.1; [ -z "\$cr" ] && [ \$SECONDS -ge \$m ] && cr=\$(cv); done; wait \$p; rc=\$?
+echo "rc=\$rc charger_mv idle \$ci run \$cr scrcpy \$(ps -A -o ARGS | grep -c '[s]crcpy')" > sus.done
+E
+A 20 shell "mkdir -p $t; : > $t/empty.list; rm -f $t/sus.done" && A 30 push "$here/build/wwk" $t/wwk >/dev/null && A 30 push "$k" $t/$b >/dev/null && A 30 push "$out/sus.sh" $t/sus.sh >/dev/null
+A 20 shell "cd $t && (nohup sh sus.sh > sus.log 2>&1 &)"
+for ((i = 0; i < (secs + ${IDLE:-15} + 180) / 5; i++)); do sleep 5; A 20 shell "cat $t/sus.done 2>/dev/null" > "$out/done.txt" || true; [ -s "$out/done.txt" ] && break; done
+[ -s "$out/done.txt" ] || { A 20 shell "pkill wwk; pkill -f sus.sh" || true; echo "FAIL sustain: no sus.done after the wait (killed)" >&2; exit 1; }
+for f in sus.tsv sus.txt; do A 30 pull $t/$f "$out/$f" >/dev/null; done
+A 10 shell "pidof wwk" >/dev/null && { echo "FAIL leftover: wwk still running on $dev" >&2; exit 1; }
+grep -q '^rc=0 ' "$out/done.txt" || { echo "FAIL wwk: $(cat "$out/done.txt") $(grep -v '^sus' "$out/sus.txt" | tail -2 | tr '\n' ' ')" >&2; exit 1; }
+# run samples: skip the first 3 s (OpenCL init + compile) of the run window
+awk -v dn="$(cat "$out/done.txt")" '
+  FILENAME ~ /sus.txt$/ { if ($1 == "sus") { r[ns++] = $3 } else if ($1 == "sus_total") { tot = $2; ts = $3 } next }
+  $1 == "cool" { cool = $3 / 1000 }
+  $1 == "idle" { w = $3 * $4 / 1e6; iw += w; iw2 += w * w; ni++; g0 = $5 / 1000 }
+  $1 == "run"  { if (!r0) r0 = $2; if ($2 - r0 < 3) next; w = $3 * $4 / 1e6; rw += w; rw2 += w * w; nr++; if ($5 / 1000 > gm) gm = $5 / 1000 }
+  END {
+    if (!ni || !nr || !ns || !ts) { print "FAIL parse: idle " ni " run " nr " sus " ns; exit 1 }
+    m = ns < 10 ? ns : 10; for (i = 0; i < m; i++) { a += r[i]; z += r[ns - 1 - i] }
+    iw /= ni; rw /= nr; rps = tot / ts
+    printf "runs_per_s\t%.1f\tfirst10 %.1f\tlast10 %.1f\tthrottle %+.1f %%\n", rps, a / m, z / m, (z / a - 1) * 100
+    printf "us_per_run\t%.1f\n", 1e6 / rps
+    printf "watts\tidle %.3f (sd %.2f, n %d)\trun %.3f (sd %.2f, n %d)\tdelta %.3f\n", iw, sqrt(iw2 / ni - iw * iw), ni, rw, sqrt(rw2 / nr - rw * rw), nr, rw - iw
+    printf "mJ_per_run\t%.3f\n", (rw - iw) / rps * 1e3
+    printf "gpu_temp_C\tstart %.1f\tmax %.1f\n", g0, gm
+    printf "receipt\t%s\n", dn
+  }' "$out/sus.txt" "$out/sus.tsv" | tee "$out/energy.txt"

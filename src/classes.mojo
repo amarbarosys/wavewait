@@ -1,10 +1,11 @@
 # The cost of a capture rolled up per instruction class (wavewait DIR --by-class, the "classes" key of --json).
+# spill = scratch_* plus SGPR lane moves (v_readlane, v_writelane); barrier = s_barrier. Grid barriers polling memory: --loops.
 # The class is read off the instruction text, so it needs nothing the row record does not hold.
 # Cycles are the charged ones (waits on their s_waitcnt), so the classes sum to the table total.
 from std.collections import List
 from row import Analysis, fmt1x10, jstr, lpad, pad, tenths
 
-comptime N_CLASSES = 14
+comptime N_CLASSES = 16
 
 
 def class_names() -> List[String]:
@@ -23,6 +24,8 @@ def class_names() -> List[String]:
     n.append("salu")
     n.append("branch")
     n.append("other")
+    n.append("spill")
+    n.append("barrier")
     return n^
 
 
@@ -38,6 +41,10 @@ def class_of(text: String) -> Int:
     var sp = text.find(" ")
     var m = String(text[byte=0:sp]) if sp >= 0 else text
     var mem = List[String]()
+    if m.startswith("scratch_") or m.startswith("v_readlane") or m.startswith("v_writelane"):
+        return 14
+    if m == "s_barrier":
+        return 15
     if m.startswith("s_waitcnt"):
         if m == "s_waitcnt_vscnt":
             return 7
@@ -63,7 +70,6 @@ def class_of(text: String) -> Int:
     mem.append("buffer_load")
     mem.append("tbuffer_load")
     mem.append("flat_load")
-    mem.append("scratch_load")
     if has_any(m, mem):
         return 0
     var st = List[String]()
@@ -71,7 +77,6 @@ def class_of(text: String) -> Int:
     st.append("buffer_store")
     st.append("tbuffer_store")
     st.append("flat_store")
-    st.append("scratch_store")
     st.append("global_atomic")
     st.append("buffer_atomic")
     st.append("flat_atomic")

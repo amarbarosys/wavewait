@@ -1,0 +1,5 @@
+Arithmetic unit issue cycles	alu	ALU bound (includes exp/rsqrt on Bifrost): fewer instructions per element, vectorize, half precision
+Instruction issue starvation cycles	wait	no warp ready to issue: memory latency; fewer bytes per element, more warps in flight, coalesce
+Load/store unit issue cycles	ls	load/store unit busy: wider (vector) accesses, fewer partial accesses
+Diverged instructions	branch	warps diverge: make branches uniform per warp or branch-free
+Texture unit issue cycles	tex	texture unit: fewer or cheaper samples

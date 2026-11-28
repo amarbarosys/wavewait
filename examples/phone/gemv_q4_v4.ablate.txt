@@ -1,0 +1,13 @@
+line	cycles%	instr	diff (cause old -> new cycles/us)	source
+9	0%	133/133	idle 181->0	float acc = 0.0f;
+11	-20%	102/133	alu 817->518	uchar4 v = vload4(0, qr + b);
+12	-7%	117/133	mem 279->370	float sc = sr[b / 16];
+13	-45%	129/133	alu 817->956	float8 xv = vload8(0, x + 2 * b);
+14	-19%	103/133	alu 817->496	float8 w = (float8)((float)(v.x & 15), (float)(v.x >> 4), (float)(v.y & 15), (float)(v.y >> 4), (float)(v.z & 15), (float)(v.z >> 4), (float)(v.w & 15), (float)(v.w >> 4)) - 8.0f;
+15	-66%	84/133	alu 817->617	float8 p = w * xv;
+16	-85% DEAD-CODE	56/133	mem 279->0	acc = mad(p.s0 + p.s1 + p.s2 + p.s3 + p.s4 + p.s5 + p.s6 + p.s7, sc, acc);
+18	-85% DEAD-CODE	56/133	alu 817->335	red[l] = acc;
+19	0%	130/133	alu 817->881	barrier(CLK_LOCAL_MEM_FENCE);
+21	-3%	120/133	alu 817->955	if (l < w) red[l] += red[l + w];
+22	-2%	178/133	alu 817->773	barrier(CLK_LOCAL_MEM_FENCE);
+24	0%	120/133	idle 181->137	if (l == 0) y[r] = red[0];

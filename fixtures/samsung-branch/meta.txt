@@ -1,0 +1,6 @@
+dev	samsung
+model	SM-A217F
+gen	mali
+kernel	branch.cl
+n	5
+mb	1

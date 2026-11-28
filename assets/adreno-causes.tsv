@@ -1,0 +1,8 @@
+SP_ALU_WORKING_CYCLES	alu	ALU bound: cut instructions per element (vectorize to float4, hoist invariants, half precision where exact enough)
+SP_EFU_WORKING_CYCLES	efu	special-function bound (exp, rsqrt, div): native_ variants or a polynomial
+SP_WAVE_LONG_SYNC_CYCLES	mem	waves wait on memory: fewer bytes per element (half, packing), coalesce, reuse through local memory
+SP_WAVE_FETCH_CYCLES	fetch	instruction fetch: smaller or less unrolled loop body
+SP_WAVE_NOP_CYCLES	dep	dependency nops: interleave independent work (two accumulators)
+SP_WAVE_JOIN_CYCLES	branch	divergence join: make the branch uniform per wave or branch-free
+SP_WAVE_CTRL_CYCLES	branch	control flow: fewer branches in the hot loop
+SP_WAVE_IDLE_CYCLES	idle	wave slots idle: more work per launch (bigger grid, fewer tiny dispatches)

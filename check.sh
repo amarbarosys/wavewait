@@ -19,10 +19,10 @@ mkdir -p build
 rtlib=$(find "$(dirname "$(readlink -f "$(command -v mojo)")")/.." -name libKGENCompilerRTShared.so -print -quit)
 [ -n "$rtlib" ] || { echo "FAIL mojo: runtime lib not found next to $(command -v mojo)"; exit 1; }
 mojo build -I src src/wavewait.mojo -Xlinker -rpath -Xlinker "$(dirname "$rtlib")" -o build/wavewait >/dev/null || { echo "FAIL mojo: build"; exit 1; }
-# --gui runs build/wavewait-gui (imkit): built only when mojo-imkit is checked out next to the repo, the CLI never needs it
-if [ -d ../mojo-imkit/src/imkit ]; then
-  mojo build -I src -I ../mojo-imkit/src src/gui.mojo -Xlinker -rpath -Xlinker "$(dirname "$rtlib")" -o build/wavewait-gui >/dev/null || { echo "FAIL mojo: gui build"; exit 1; }
-else echo "skip wavewait-gui: no ../mojo-imkit"; fi
+# --gui runs build/wavewait-gui (imkit): built only when mojo-libs (libs/imkit) is checked out next to the repo, the CLI never needs it
+if [ -d ../mojo-libs/libs/imkit/src/imkit ]; then
+  mojo build -I src -I ../mojo-libs/libs/imkit/src src/gui.mojo -Xlinker -rpath -Xlinker "$(dirname "$rtlib")" -o build/wavewait-gui >/dev/null || { echo "FAIL mojo: gui build"; exit 1; }
+else echo "skip wavewait-gui: no ../mojo-libs/libs/imkit"; fi
 diff <(./build/wavewait fixtures/saxpy_cu --top 3) <(echo "$out") >/dev/null || { echo "FAIL mojo: table differs from fixtures/golden/saxpy_cu.top3.txt"; exit 1; }
 # --causes only moves cycles onto the waits: the per-cause sum equals the raw total (12897 on saxpy)
 raw=$(./build/wavewait fixtures/saxpy_cu --top 0 | awk '/^ *0x/{t+=$2*$4} END{printf "%.0f", t}')
@@ -258,6 +258,8 @@ be=$(./build/wavewait fixtures/saxpy_cu --by-class --watts 200 --tok-s 100)
 s=$(awk '/^[a-z]/ && $1!="class" && NF>=7 {t+=$NF} END{printf "%d", t}' <<<"$be")
 [ "$s" -ge 1990 ] && [ "$s" -le 2000 ] || { echo "FAIL by-class energy: mJ/tok column sums to $s, expected ~2000 (200 W / 100 tok/s)"; exit 1; }
 ./build/wavewait fixtures/saxpy_cu --json | python3 -c "import json,sys; d=json.load(sys.stdin); c=d['classes']; assert sum(v['cycles'] for v in c.values())==d['grand']==12897, 'sum'; assert c['waitcnt mixed']['issues']==4 and c['waitcnt vmcnt']['issues']==4 and c['waitcnt lgkmcnt']['issues']==8, 'waitcnt split'" || { echo "FAIL by-class: json classes"; exit 1; }
+# spill and barrier classes exist in the table and the json
+grep -q '^spill ' <<<"$bc" && grep -q '^barrier ' <<<"$bc" || { echo "FAIL by-class: no spill or barrier row"; exit 1; }
 # W3 diff of two app run dirs: --kernel/--dispatch picks the dispatch on each side. A run dir against itself moves nothing:
 # totals equal the app row, every cause and class shift is 0, --top cuts the rows, json parses
 appo=$(./build/wavewait app fixtures/app); srow=$(awk '$1=="saxpy"{print $2}' <<<"$appo"); sn=$(awk '$1=="saxpy"{print $NF}' <<<"$appo")
@@ -358,5 +360,29 @@ sed -i 's/\["; [^]]*\],//' "$cz"/ui_output_*/code.json
 rc=0; o=$(./build/wavewait app "$cz") || rc=$?; [ "$rc" = 3 ] && grep -qE ' 0 +1 +- +0 +1 +4$' <<<"$o" || { echo "FAIL call: a walk that lost every wave shows mism 0, exit $rc"; exit 1; }
 rc=0; o=$(./build/wavewait app "$cz" --dispatch 4 --causes) || rc=$?; [ "$rc" = 3 ] && grep -q '^FAIL walk: 1 packets matched no instruction, 0 walked' <<<"$o" || { echo "FAIL call: lost walk not refused, exit $rc"; exit 1; }
 rm -rf "$cz"
-echo "ok wavewait: 28 instructions x 4 waves, aligned to the store, mojo == golden, causes conserve 12897 cycles, diff aligns 28/28 and flags 1 removed row, json round-trips 28 rows, every traced pc maps to a DWARF line (addr2line agrees), the probe fires all 4 hint rules and the saxpy hints match the golden, app mode ranks 2 kernels and agrees with the per-kernel table (saxpy and a branchy GEMV), a 48-wave GEMV walks every pc as often as the golden does, the budget gate passes its own numbers and fails -10%, the timeline page holds 4 lanes x 28 bars, app --kernel/--dispatch equal the app row, a cut trace warns about open waves, the megakernel barrier walks with 0 mismatches, --loops conserves the cycles, --top N cuts the app and --causes tables to N rows, --by-class conserves 12897 cycles and counts the issues as awk does, diff takes two app run dirs and its linear-memory alignment equals the table, att-capture turns the ATT failure into a kill within 5 s and refuses a 1 GB buffer, run_hsaco rejects bad input before touching HIP, the probe assembly equals its golden code and descriptor, a desynced walk exits 3, a kernel calling a device function walks 51180 issues through its 2 calls"
+# phone: two oneplus (Adreno 640) captures from scripts/ww-phone, opposite top causes from the KGSL counters
+for p in alu:alu stream:mem; do
+  ./build/wavewait phone fixtures/oneplus-${p%%:*} | grepq "^top cause: ${p##*:} " || { echo "FAIL phone: oneplus-${p%%:*} top cause is not ${p##*:}"; exit 1; }
+done
+./build/wavewait phone-diff fixtures/oneplus-alu fixtures/oneplus-stream | grepq -E '^ *alu +64% +19% +1595 +-> 136$' || { echo "FAIL phone: phone-diff alu row (64% -> 19%, 1595 -> 136)"; exit 1; }
+# Mali (Galaxy A21s, Bifrost, Arm libGPUCounters via tools/wwm.cpp): its own causes.tsv; branch shows as its own cause
+for p in alu:alu stream:wait; do
+  ./build/wavewait phone fixtures/samsung-${p%%:*} | grepq "^top cause: ${p##*:} " || { echo "FAIL phone: samsung-${p%%:*} top cause is not ${p##*:}"; exit 1; }
+done
+./build/wavewait phone fixtures/samsung-branch | grepq -E '^branch +4[0-9]%' || { echo "FAIL phone: samsung-branch does not show branch near 43 %"; exit 1; }
+# phone listing: Mesa ir3 decoder (tinymesa wheel, host only) on the committed Adreno 640 binary of the alu probe
+tm=$(echo .work/tools/tm/lib/python*/site-packages/tinymesa)
+if [ -f "$tm/libtinymesa.so" ]; then
+  cc -O2 tools/wwdis.c -L"$tm" -ltinymesa -Wl,-rpath,"$(realpath "$tm")" -o build/wwdis || { echo "FAIL phone: wwdis build"; exit 1; }
+  o=$(./build/wwdis fixtures/oneplus-alu/program.bin 640 2>&1)
+  grepq '25 instructions' <<<"$o" && [ "$(tail -1 <<<"$o")" = end ] && ! grepq 'no match' <<<"$o" && grepq 'cmps.s.eq p0.x, r0.z, 63' <<<"$o" || { echo "FAIL phone: alu listing (25 instructions, loop bound 63, ends in end)"; exit 1; }
+else
+  echo "SKIP phone listing: no tinymesa (uv venv .work/tools/tm && uv pip install --python .work/tools/tm/bin/python tinymesa==25.2.7.2)"
+fi
+./build/wavewait phone-budget fixtures/oneplus-alu fixtures/oneplus-alu/kernel.budget > /dev/null || { echo "FAIL phone: budget fails its own fixture"; exit 1; }
+pb=$(mktemp); printf 'us 3800\ncause alu 57\n' > "$pb"; rc=0; o=$(./build/wavewait phone-budget fixtures/oneplus-alu "$pb") || rc=$?; rm -f "$pb"
+[ "$rc" = 1 ] && [ "$(grep -c '^OVER' <<<"$o")" = 2 ] || { echo "FAIL phone: a 10 % tighter budget did not fail on both rules (rc $rc)"; exit 1; }
+pb=$(mktemp); printf 'us 3800 +40%%\n' > "$pb"; ./build/wavewait phone-budget fixtures/oneplus-alu "$pb" > /dev/null || { rm -f "$pb"; echo "FAIL phone: us 3800 +40% (5320) refused a 4237 us window"; exit 1; }
+printf 'us 3000 +40%%\n' > "$pb"; rc=0; ./build/wavewait phone-budget fixtures/oneplus-alu "$pb" > /dev/null || rc=$?; rm -f "$pb"; [ "$rc" = 1 ] || { echo "FAIL phone: us 3000 +40% (4200) passed a 4237 us window"; exit 1; }
+echo "ok wavewait: phone captures name alu and mem as the top causes of the alu and stream probes, phone-diff shows the alu share fall 64 -> 19 %, phone-budget passes its fixture and fails 10 % tighter, the alu binary disassembles to 25 instructions, Mali captures name alu, wait and branch, 28 instructions x 4 waves, aligned to the store, mojo == golden, causes conserve 12897 cycles, diff aligns 28/28 and flags 1 removed row, json round-trips 28 rows, every traced pc maps to a DWARF line (addr2line agrees), the probe fires all 4 hint rules and the saxpy hints match the golden, app mode ranks 2 kernels and agrees with the per-kernel table (saxpy and a branchy GEMV), a 48-wave GEMV walks every pc as often as the golden does, the budget gate passes its own numbers and fails -10%, the timeline page holds 4 lanes x 28 bars, app --kernel/--dispatch equal the app row, a cut trace warns about open waves, the megakernel barrier walks with 0 mismatches, --loops conserves the cycles, --top N cuts the app and --causes tables to N rows, --by-class conserves 12897 cycles and counts the issues as awk does, diff takes two app run dirs and its linear-memory alignment equals the table, att-capture turns the ATT failure into a kill within 5 s and refuses a 1 GB buffer, run_hsaco rejects bad input before touching HIP, the probe assembly equals its golden code and descriptor, a desynced walk exits 3, a kernel calling a device function walks 51180 issues through its 2 calls"
 mkdir -p .work; echo "$sha $(bsha)" > .work/check.ok

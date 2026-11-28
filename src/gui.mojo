@@ -1,5 +1,5 @@
 # wavewait-gui ARGS: one capture's cycles by cause and its costliest rows in an imkit window; `wavewait ARGS --gui`
-# starts it with the same arguments. Close the window to exit. Needs a GPU, and -I ../mojo-imkit/src at build.
+# starts it with the same arguments. Close the window to exit. Needs a GPU, and -I ../mojo-libs/libs/imkit/src at build.
 from std.collections import List
 from std.os import getenv
 from std.sys import argv

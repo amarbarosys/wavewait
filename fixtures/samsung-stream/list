@@ -1,0 +1,240 @@
+0	1	Varying unit 32-bit interpolation slot issues
+0	2	Texture unit quad descriptor misses
+0	3	Texture unit quad issues
+0	4	Texture unit issue cycles
+0	5	Texture unit filtering utilization
+0	6	Texture unit filtering cycles
+0	7	Fragment front-end read bytes from L2 cache
+0	8	Fragment front-end read bytes from external memory
+0	9	Fragment front-end read beats from external memory
+0	10	Reserved active cycles
+0	11	Non-fragment warps
+0	12	Shader core non-fragment utilization
+0	13	Average cycles per non-fragment thread
+0	14	Non-fragment tasks
+0	15	Non-fragment jobs
+0	16	Texture unit data cache lookup requests
+0	17	MMU lookup requests
+0	18	Texture unit line fetch requests
+0	19	MMU level 3 lookup TLB misses
+0	20	Texture unit compressed line fetch request percentage
+0	21	MMU level 3 lookup TLB hit rate
+0	22	Texture unit compressed line fetch requests
+0	23	MMU level 3 lookup TLB hits
+0	24	MMU level 2 lookup TLB misses
+0	25	Texture filtering cycles per instruction
+0	26	MMU level 2 lookup TLB hit rate
+0	27	MMU level 2 lookup TLB hits
+0	28	Tile unit write bytes to L2 memory system
+0	29	Load/store unit write issues
+0	30	Tile unit write beats to L2 memory system
+0	31	Load/store unit utilization
+0	32	Texture unit bytes read from L2 per texture cycle
+0	33	Load/store unit read issues
+0	34	Full warp percentage
+0	35	Texture unit read bytes from L2 cache
+0	36	Load/store unit partial write issues
+0	37	Full warps
+0	38	Texture unit read beats from L2 cache
+0	39	Load/store unit partial read issues
+0	40	Texture unit bytes read from external memory per texture cycle
+0	41	Load/store unit issue cycles
+0	42	Load/store unit atomic issues
+0	43	L2 cache write hit rate
+0	44	Input internal write requests
+0	45	Other shader core read bytes from L2 cache
+0	46	Input internal snoop stall cycles
+0	47	Other shader core read beats from L2 cache
+0	48	Input external snoop lookup requests
+0	49	Load/store unit bytes written to L2 per access cycle
+0	50	Input internal snoop requests
+0	51	Load/store unit write bytes to L2 memory system
+0	52	Input internal read stall cycles
+0	53	Load/store unit write beats to L2 memory system
+0	54	L2 cache read miss rate
+0	55	Load/store unit write-back write beats to L2 memory system
+0	56	L2 cache read lookups
+0	57	L2 cache read hit rate
+0	58	Load/store unit other write beats to L2 memory system
+0	59	Input internal read requests
+0	60	Load/store unit bytes read from L2 per access cycle
+0	61	L2 cache lookup requests
+0	62	Load/store unit read bytes from L2 cache
+0	63	Output internal write requests
+0	64	Load/store unit read beats from L2 cache
+0	65	Output internal read stall cycles
+0	66	Load/store unit bytes read from external memory per access cycle
+0	67	Output internal read requests
+0	68	Load/store unit read bytes from external memory
+0	69	Input external snoop stall cycles
+0	70	Load/store unit read beats from external memory
+0	71	Input external snoop transactions
+0	72	Fragment front-end read beats from L2 cache
+0	73	L2 cache flush requests
+0	74	Reserved queue job descriptor read wait cycles
+0	75	Z plane test cull percentage
+0	76	Reserved queue job issue wait cycles
+0	77	Z plane test culled primitives
+0	78	Reserved queue cache flush wait cycles
+0	79	Visible primitive percentage
+0	80	Reserved queue job finish wait cycles
+0	81	Visible primitives
+0	82	Reserved queue job dependency wait cycles
+0	83	Triangle primitives
+0	84	Reserved queue tasks
+0	85	Input primitives
+0	86	Reserved queue jobs
+0	87	Culled primitives
+0	88	Sample test cull percentage
+0	89	Fragment warps
+0	90	Shader core fragment utilization
+0	91	Non-occluding quads
+0	92	Unchanged tile kill percentage
+0	93	Killed unchanged tiles
+0	94	Average cycles per fragment thread
+0	95	Fragment threads
+0	96	Fragment shading staging buffer utilization
+0	97	Fragment shading staging buffer active cycles
+0	98	Shaded coarse quads
+0	99	Rasterized fine quads
+0	100	Rasterized primitives
+0	101	Non-fragment threads
+0	102	Fragment queue job descriptor read wait cycles
+0	103	Non-fragment core tasks
+0	104	Fragment queue job issue wait cycles
+0	105	Non-fragment queue job descriptor read wait cycles
+0	106	Fragment queue cache flush wait cycles
+0	107	Non-fragment queue cache flush wait cycles
+0	108	Fragment queue job dependency wait cycles
+0	109	Non-fragment queue job finish wait cycles
+0	110	Fragment queue utilization
+0	111	Non-fragment queue job dependency wait cycles
+0	112	Fragment tasks
+0	113	Non-fragment queue active cycles
+0	114	Fragment queue active cycles
+0	115	Shader core non-fragment active cycles
+0	116	Loaded fragment primitives
+0	117	Fragments per pixel
+0	118	Varying unit utilization
+0	119	Late ZS tested quad percentage
+0	120	Average varying unit cycles per thread
+0	121	Late ZS tested quads
+0	122	Varying unit issue cycles
+0	123	Late ZS killed quad percentage
+0	124	Varying unit instructions
+0	125	Late ZS killed quads
+0	126	Varying unit 32-bit interpolation issue cycles
+0	127	FPK HSR killed quad percentage
+0	128	Varying unit 16-bit interpolation slot issues
+0	129	FPK HSR killed quads
+0	130	Varying unit 16-bit interpolation issue cycles
+0	131	Early ZS updated quad percentage
+0	132	Tiler write bytes to L2 memory system
+0	133	Early ZS updated quads
+0	134	Tiler write beats to L2 memory system
+0	135	Early ZS tested quad percentage
+0	136	Early ZS tested quads
+0	137	Varying shader threads per input primitive
+0	138	Early ZS killed quad percentage
+0	139	Varying shader thread invocations
+0	140	Early ZS killed quads
+0	141	Tiler varying shading requests
+0	142	Shader core fragment active cycles
+0	143	Tiler varying shading stall cycles
+0	144	Output external write stall percentage
+0	145	Output external write stall cycles
+0	146	Tiler varying cache misses
+0	147	Output external WriteSnoopPartial transactions
+0	148	Tiler varying cache hit rate
+0	149	Output external WriteSnoopFull transactions
+0	150	Tiler varying cache hits
+0	151	Output external outstanding writes 75-100%
+0	152	Tiler utilization
+0	153	Output external outstanding writes 50-75%
+0	154	Tiler read beats from the L2 memory system
+0	155	Output external outstanding writes 0-25%
+0	156	Output external WriteNoSnoopPartial transactions
+0	157	Tiler position shading outstanding cycles
+0	158	Output external WriteNoSnoopFull transactions
+0	159	Point primitives
+0	160	Tiler position shading requests
+0	161	Output external write transactions
+0	162	Tiler position shading stall cycles
+0	163	Output external ReadUnique transactions
+0	164	Output external read stall percentage
+0	165	Line primitives
+0	166	Tiler position FIFO full cycles
+0	167	Output external read stall cycles
+0	168	Visible front-facing primitives
+0	169	Tiler position cache misses
+0	170	Output external outstanding reads 75-100%
+0	171	Facing or XY plane test cull percentage
+0	172	Tiler position cache hit rate
+0	173	Output external outstanding reads 50-75%
+0	174	Facing or XY plane test culled primitives
+0	175	Tiler position cache hits
+0	176	Output external outstanding reads 25-50%
+0	177	Output external outstanding reads 0-25%
+0	178	Output external ReadNoSnoop transactions
+0	179	Tiler active cycles
+0	180	Output external read latency 384+ cycles
+0	181	Texture unit utilization
+0	182	Output external read latency 320-383 cycles
+0	183	Tile unit bytes written to L2 memory system per pixel
+0	184	Average load/store unit cycles per thread
+0	185	Programmable core utilization
+0	186	Visible back-facing primitives
+0	187	Texture unit samples using trilinear filter percentage
+0	188	Output external read latency 256-319 cycles
+0	189	Interrupt pending utilization
+0	190	Average texture unit cycles per thread
+0	191	Output external read latency 128-191 cycles
+0	192	Arithmetic unit utilization
+0	193	GPU interrupt pending cycles
+0	194	Texture samples
+0	195	Output external read latency 0-127 cycles
+0	196	Pixels
+0	197	Attribute unit instructions
+0	198	Texture unit quads
+0	199	Output external read bytes
+0	200	Partial coverage percentage
+0	201	All registers warp percentage
+0	202	Texture unit read bytes from external memory
+0	203	Load/store unit full write issues
+0	204	Arithmetic unit issue cycles
+0	205	Average cycles per pixel
+0	206	Trilinear unit filtered texture quad issues
+0	207	Output external read beats
+0	208	Tiles
+0	209	Texture unit samples using mipmapping percentage
+0	210	Instruction issue starvation cycles
+0	211	Output external read latency 192-255 cycles
+0	212	Partial fragment warps
+0	213	Warps using more than 32 registers
+0	214	Texture unit read beats from external memory
+0	215	Load/store unit full read issues
+0	216	Texture unit mipmapped texture quad issues
+0	217	Output external read transactions
+0	218	Tiler read bytes from the L2 memory system
+0	219	Output external outstanding writes 25-50%
+0	220	Non-fragment queue job issue wait cycles
+0	221	Fragment queue job finish wait cycles
+0	222	Arithmetic instruction issue cycles
+0	223	Occluding quad percentage
+0	224	Input internal write stall cycles
+0	225	Occluding quads
+0	226	L2 cache write miss rate
+0	227	L2 cache write lookups
+0	228	Programmable core active cycles
+0	229	Average ALU cycles per thread
+0	230	Sample test culled primitives
+0	231	Position shader thread invocations
+0	232	Output external write beats
+0	233	Texture unit cache lookup utilization
+0	234	Diverged instructions
+0	235	Position shader threads per input primitive
+0	236	Output external write bytes
+0	237	Non-fragment queue utilization
+0	238	Fragment jobs
+0	239	Warp divergence percentage
+0	240	GPU active cycles

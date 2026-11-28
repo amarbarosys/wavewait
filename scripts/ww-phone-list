@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# ww-phone-list GEN MSM_KGSL_H PERFCNTRS_XML -> stdout "kgsl_group_id countable GROUP:NAME", the list wwk run reads.
+# GEN: a6xx a7xx a8xx. Names: Mesa src/freedreno/registers/adreno/GEN_perfcntrs.xml; ids: KGSL uapi msm_kgsl.h.
+# BV_<G> (a7xx+ binning pipe) gets <G>'s countables. CP RBBM ALWAYSON PWR are left out, GMU too: driver-owned (hung an Adreno 640).
+set -euo pipefail
+[ $# -eq 3 ] || { echo "FAIL args: ww-phone-list GEN MSM_KGSL_H XML" >&2; exit 2; }
+gen=$1
+awk -v gen="$gen" 'NR==FNR { id[$1]=$2; next }
+  match($0, "<enum name=\"" gen "_[a-z0-9_]*_perfcounter_select\">") { g=toupper(substr($0, RSTART+13+length(gen), RLENGTH-34-length(gen))); if (g=="GBIF") g="VBIF"; if (g=="GBIF_PWR") g="VBIF_PWR"; next }
+  /<\/enum>/ { g=""; next }
+  g != "" && g !~ /^(CP|RBBM|ALWAYSON|PWR|GMU_.*)$/ && match($0, /value="[0-9]+" name="[A-Z0-9_]+"/) {
+    split(substr($0, RSTART, RLENGTH), p, "\""); for (k in id) if (k == g || k == "BV_" g) print id[k], p[2], k ":" p[4] }' \
+  <(grep -o 'KGSL_PERFCOUNTER_GROUP_[A-Z0-9_]* 0x[0-9A-Fa-f]*' "$2" | awk '{print substr($1,24), strtonum($2)}') "$3"

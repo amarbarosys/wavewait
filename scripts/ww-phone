@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# ww-phone DEV OUT K.cl [N] [MB] [-- WWK_ARGS]: (K.GEN.cl, then K.adreno.cl / K.mali.cl next to K.cl wins on that GPU; WWK_ARGS `auto` = the kernel's own args line) record one OpenCL kernel's Adreno counters on a phone, then `wavewait phone OUT`.
+# DEV: oneplus (a6xx) | xiaomi (a8xx, counters closed: READ = EPERM). Serial found by model over adb, port rotates.
+# Lock: ~/.cache/corewait/phone-SERIAL.lock (one GPU, one run). Every adb call under timeout (docs/DEVICES.md, Safety rules).
+# Needs: NDK ($NDK, default /opt/android-sdk/ndk/29.0.13113456), KGSL header dir ($KGSL_H), Mesa XML ($MESA_XML dir).
+set -euo pipefail
+[ $# -ge 3 ] || { echo "FAIL args: ww-phone DEV OUT K.cl [N=5] [MB=4]" >&2; exit 2; }
+dev=$1 out=$2 k=$3; shift 3; n=5 mb=4; [ "${1:-}" != -- ] && [ $# -gt 0 ] && { n=$1; shift; }; [ "${1:-}" != -- ] && [ $# -gt 0 ] && { mb=$1; shift; }; [ "${1:-}" = -- ] && shift; extra="$*"
+here=$(cd "$(dirname "$0")/.." && pwd)
+case $dev in
+  oneplus) model=HD1913 gen=a6xx gpu_id=640 ;;
+  xiaomi)  model=25128PNA1C gen=a8xx gpu_id=840 ;;
+  flip)    model=SM-F721B gen=a7xx gpu_id=730 ;;  # Galaxy Z Flip4, Adreno 730
+  samsung) model=SM-A217F gen=mali gpu_id=0 ;;   # Galaxy A21s, Exynos 850, Mali Bifrost: tools/wwm.cpp (Arm libGPUCounters)
+  *) echo "FAIL device: unknown '$dev' (oneplus xiaomi flip samsung)" >&2; exit 2 ;;
+esac
+# per-GPU variant: K.cl -> K.adreno.cl or K.mali.cl when it exists (gemv: v6 wins on Adreno, loses 27 % on Mali)
+# generation first (K.a8xx.cl: the 4-row Q4_0 wins on Adreno 840, loses 2-4x on 640/730), then the vendor
+fam=$([ "$gen" = mali ] && echo mali || echo adreno)
+for v in "$gen" "$fam"; do [ -f "${k%.cl}.$v.cl" ] && { k="${k%.cl}.$v.cl"; echo "variant	$k" >&2; break; }; done
+# WWK_ARGS word `auto` = the picked kernel's own "// wwk args: ..." line (variants differ in local bytes and global size:
+# gemv_q4_v9.cl takes 4 rows per group, and v6's global size would run it past the buffers)
+case " $extra " in *" auto "*) wa=$(sed -n 's|^// wwk args[^:]*: *||p' "$k" | head -1 | sed 's/  *(.*$//'); [ -n "$wa" ] || { echo "FAIL args: no '// wwk args:' line in $k" >&2; exit 2; }; extra=${extra/auto/$wa} ;; esac
+ndk=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
+kh=${KGSL_H:-$here/assets/adreno}
+xml=${MESA_XML:-$here/assets/adreno}  # Mesa main + qualcomm-linux/kgsl uapi, fetched 2026-11-20
+serial=$(adb devices -l | awk -v m="model:${model/-/_}" '$0 ~ m {print $1; exit}')
+[ -n "$serial" ] || { echo "FAIL adb: $dev ($model) not attached (wireless debugging resets on reboot)" >&2; exit 1; }
+mkdir -p "$out" "$here/build" ~/.cache/corewait
+if [ "$gen" = mali ]; then
+  [ -x "$here/build/wwm" ] || { echo "FAIL build: build/wwm missing (see tools/wwm.cpp header)" >&2; exit 1; }
+  A() { timeout "$1" adb -s "$serial" "${@:2}" 9>&-; }
+  exec 9> ~/.cache/corewait/phone-"$serial".lock; flock -w "${LOCK_WAIT:-900}" 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+  t=/data/local/tmp/ww b=$(basename "$k")
+  A 20 shell "mkdir -p $t" && A 60 push "$here/build/wwm" "$k" $t/ >/dev/null
+  A 120 shell "cd $t && timeout 90 ./wwm run $b $n $mb k.bin $extra > m.tsv 2> run.txt; echo rc=\$?" | tee "$out/rc.txt"
+  A 30 pull $t/m.tsv "$out/m.tsv" >/dev/null; A 30 pull $t/run.txt "$out/run.txt" >/dev/null
+  A 10 shell "pidof wwm" >/dev/null && { echo "FAIL leftover: wwm still running on $dev" >&2; exit 1; }
+  grep -q 'rc=0' "$out/rc.txt" || { echo "FAIL wwm: $(tail -2 "$out/run.txt" | tr '\n' ' ')" >&2; exit 1; }
+  # one row per Mali counter, in the KGSL capture shape phone.mojo reads: list "0 i NAME", counters "0 i 0 idle run"
+  awk -F'\t' '{printf "0\t%d\t%s\n", NR, $1}' "$out/m.tsv" > "$out/list"
+  awk -F'\t' '{printf "0\t%d\t0\t%.0f\t%.0f\n", NR, $2 < 0 ? 0 : $2, $3 < 0 ? 0 : $3}' "$out/m.tsv" > "$out/counters.tsv"
+  cp "$here/assets/mali-causes.tsv" "$out/causes.tsv"
+  printf 'dev\t%s\nmodel\t%s\ngen\t%s\nkernel\t%s\nn\t%s\nmb\t%s\n' "$dev" "$model" "$gen" "$b" "$n" "$mb" > "$out/meta.txt"
+  cd "$here" && exec build/wavewait phone "$out"
+fi
+[ "$here/build/wwk" -nt "$here/tools/wwk.c" ] || (cd "$here" && "$ndk" -O2 -Wall -I "$kh" tools/wwk.c -o build/wwk -ldl) || { echo "FAIL build: wwk" >&2; exit 1; }
+"$here/scripts/ww-phone-list" "$gen" "$xml/msm_kgsl.h" "$xml/${gen}_perfcntrs.xml" > "$out/list"
+A() { timeout "$1" adb -s "$serial" "${@:2}" 9>&-; }
+exec 9> ~/.cache/corewait/phone-"$serial".lock
+flock -w "${LOCK_WAIT:-900}" 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+t=/data/local/tmp/ww
+A 20 shell "mkdir -p $t" && A 30 push "$here/build/wwk" "$k" "$out/list" $t/ >/dev/null
+b=$(basename "$k")
+A 120 shell "cd $t && timeout 90 ./wwk run $b $n $mb k.bin list $extra > counters.tsv 2> run.txt; echo rc=\$?" | tee "$out/rc.txt"
+for f in counters.tsv run.txt k.bin; do A 30 pull $t/$f "$out/${f/k.bin/program.bin}" >/dev/null; done
+A 10 shell "pidof wwk" >/dev/null && { echo "FAIL leftover: wwk still running on $dev" >&2; exit 1; }
+printf 'dev\t%s\nmodel\t%s\ngen\t%s\nkernel\t%s\nn\t%s\nmb\t%s\n' "$dev" "$model" "$gen" "$b" "$n" "$mb" > "$out/meta.txt"
+grep -q 'rc=0' "$out/rc.txt" || { echo "FAIL wwk: $(grep -v unreadable "$out/run.txt" | tail -2 | tr '\n' ' ')" >&2; exit 1; }
+tm=$(echo "$here"/.work/tools/tm/lib/python*/site-packages/tinymesa)
+if [ -x "$here/build/wwdis" ] && [ -s "$out/program.bin" ]; then  # listing + wait marks; gpu_id from the model
+  "$here/build/wwdis" "$out/program.bin" "${gpu_id}" > "$out/listing.s" 2> "$out/dis.txt" && printf 'listing\t%s instructions, %s (sy)/(ss) waits, %s nop slots\n' "$(grep -cv '^l[0-9]*:$' "$out/listing.s")" "$(grep -c '(s[ys])' "$out/listing.s")" "$(grep -c 'nop' "$out/listing.s")" >> "$out/run.txt"
+fi
+cd "$here" && build/wavewait phone "$out"

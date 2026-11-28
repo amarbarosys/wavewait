@@ -13,6 +13,7 @@ from trace import TL_CAP, analyze, occupancy
 from app import refuse, app_main, app_one, app_pick
 from diff import diff_json, diff_rows
 from rank import rank_main
+from phone import phone_main
 from hints import print_hints
 from classes import json_classes, print_classes
 from html import write_html
@@ -263,19 +264,37 @@ def opt(args: List[String], name: String, dflt: String) -> String:
     return dflt
 
 
+comptime USAGE = """usage: wavewait [table] DIR [--top N] [--causes] [--by-class [--watts W --tok-s T]] [--by-line] [--hints] [--exposed [--watts W [--mhs M]]]
+                         [--loops] [--json] [--html OUT] [--gui] [--kernel PREFIX] [--allow-mism]
+       wavewait app RUNDIR [--dispatch N | --kernel NAME] [table flags]   every dispatch of a rocprofv3 ATT run, or one in full
+       wavewait diff A B [--kernel PREFIX | --dispatch N] [--top N] [--by-class] [--json]
+       wavewait budget FILE DIR       FILE rules: cycles N, exposed N, cause NAME PCT; exit 1 names each broken rule
+       wavewait rank RUNDIR [--top N] every kernel of a rocprofv3 --kernel-trace csv run
+       wavewait occ CODEOBJ           waves per SIMD each kernel allows
+       wavewait phone OUT | phone-diff OLD NEW | phone-budget OUT FILE   phone GPU captures from scripts/ww-phone
+       wavewait sim                   blocked (docs/W7-blocked.md)
+DIR is a capture dir from tools/from-att.sh; README.md and docs/api.md have the full table."""
+
+
 def main() raises:
     var args = List[String]()
     for a in argv():
         args.append(String(a))
     if len(args) < 2:
-        print("usage: wavewait [table|diff|app|budget] DIR [options]")
+        print(USAGE)
         exit(1)
     var cmd = args[1]
+    if cmd == "-h" or cmd == "--help" or cmd == "help":
+        print(USAGE)
+        return
     if flag(args, "--gui"):
         gui_handoff(args)
         return
     if cmd == "diff":
         diff_main(args)
+        return
+    if cmd == "phone" or cmd == "phone-diff" or cmd == "phone-budget":  # Adreno captures from scripts/ww-phone (src/phone.mojo)
+        phone_main(args)
         return
     if cmd == "occ":  # wavewait occ CODEOBJ: the waves per SIMD each kernel allows, and the limit
         for k in occupancy(args[2]):
@@ -332,7 +351,7 @@ def gui_handoff(args: List[String]) raises:
     _ = external_call["execvp", Int32](Int(data.unsafe_ptr()), Int(ptrs.unsafe_ptr()))
     _ = data^  # the Int addresses do not keep the buffers alive: hold them past the call
     _ = ptrs^
-    print("--gui: cannot start " + bin + " (check.sh builds it when ../mojo-imkit exists)")
+    print("--gui: cannot start " + bin + " (check.sh builds it when ../mojo-libs/libs/imkit exists)")
     exit(2)
 
 

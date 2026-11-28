@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# ww-ablate DEV OUT K.cl [N] [MB] [-- WWK_ARGS]: per-line cost by ablation. Records K.cl once, then once per body
+# line with that line removed (a `;`-terminated statement inside a braced block, declarations kept), and prints
+# per line: busy cycles and each cause's cycles/us change against the full kernel. A variant that does not
+# build or run is listed as `skip`. A declaration keeps its name and gets value 0 (its load or math is gone).
+# Removing a line also lets the compiler delete what depended on it (a dead accumulator takes the whole loop):
+# read deltas as upper bounds, and compare lines within one kernel, not across kernels. A row whose variant keeps
+# < 60 % of the base instructions is marked DEAD-CODE (on the GEMV: the accumulator and its store, 56/133).
+set -euo pipefail
+[ $# -ge 3 ] || { echo "FAIL args: ww-ablate DEV OUT K.cl [N] [MB] [-- WWK_ARGS]" >&2; exit 2; }
+dev=$1 out=$2 k=$3; shift 3
+here=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$out"
+"$here/scripts/ww-phone" "$dev" "$out/base" "$k" "$@" > "$out/base.log" 2>&1 || { echo "FAIL ablate: base run ($(tail -1 "$out/base.log"))" >&2; exit 1; }
+ni() { grep -o '^listing[[:space:]]*[0-9]*' "$1/run.txt" 2>/dev/null | grep -o '[0-9]*$' || echo 0; }  # instructions
+nb=$(ni "$out/base")
+printf 'line\tcycles%%\tinstr\tdiff (cause old -> new cycles/us)\tsource\n'
+nl=$(wc -l < "$k")
+for ((i = 1; i <= nl; i++)); do
+  src=$(sed -n "${i}p" "$k")
+  # candidates: statements ending in ';', not declarations of the kernel's own variables, not comments, not returns
+  grep -qE ';[[:space:]]*(//.*)?$' <<<"$src" || continue
+  grep -qE '^[[:space:]]*(//|__kernel|int[[:space:]]|__global|return)' <<<"$src" && continue
+  v="$out/v$i.cl"
+  if [[ $src =~ ^[[:space:]]*([a-z]+[0-9]*)[[:space:]]+([a-z_][a-z0-9_]*)[[:space:]]*= ]]; then  # declaration: keep it, zero its value
+    sed "${i}s/=.*;/= (${BASH_REMATCH[1]})(0);  \/\/ ablated/" "$k" > "$v"
+  else
+    sed "${i}s/.*/  ;  \/\/ ablated/" "$k" > "$v"
+  fi
+  if "$here/scripts/ww-phone" "$dev" "$out/l$i" "$v" "$@" > "$out/l$i.log" 2>&1; then
+    d=$("$here/build/wavewait" phone-diff "$out/base" "$out/l$i")
+    c=$(grep -o 'busy cycles.*(.*%)' <<<"$d" | grep -o '([-0-9]*%)' | tr -d '()')
+    top=$(awk 'NR>3 && NF>=6 {dd=$NF-$(NF-2); if (dd<0) dd=-dd; if (dd>m) {m=dd; s=$1" "$(NF-2)"->"$NF}} END{print s}' <<<"$d")
+    nv=$(ni "$out/l$i")
+    # the compiler dropped > 40 % of the code: this row measures dead-code removal, not the line's own cost
+    flag=$([ "$nb" -gt 0 ] && [ $((nv * 100)) -lt $((nb * 60)) ] && echo " DEAD-CODE" || true)
+    printf '%s\t%s%s\t%s/%s\t%s\t%s\n' "$i" "$c" "$flag" "$nv" "$nb" "$top" "$(sed 's/^[[:space:]]*//' <<<"$src")"
+  else
+    printf '%s\tskip\t-\t-\t%s\n' "$i" "$(sed 's/^[[:space:]]*//' <<<"$src")"
+  fi
+done

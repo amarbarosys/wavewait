@@ -1,0 +1,3 @@
+time_us	6968
+passes	10
+listing	28 instructions, 5 (sy)/(ss) waits, 12 nop slots

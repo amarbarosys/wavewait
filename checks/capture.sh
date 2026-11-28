@@ -36,5 +36,26 @@ cap fake-fill off ATT_VERDICT=0
 cap fake-check-sh shape
 [ "$rc" = 0 ] && has "att: verdict skipped" || no verdict "the dispatch_0 shape of check.sh's fake: want 'att: verdict skipped' and exit 0 (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-300)"
 
+# ---- att-warm.sh: pass 1 ranks, pass 2 captures the middle iteration of the top kernel
+warm() {  # NAME [ENV=V...]
+  local name=$1; shift
+  : > "$T/rocargs"; rc=0
+  if [ ! -x "$TOOLS/att-warm.sh" ]; then out="$TOOLS/att-warm.sh does not exist"; rc=127; return; fi
+  out=$(env ATT_NO_GPU_WAIT=1 ATT_ROCPROF="$root/$T/fake-warm" ATT_DECODER_DIR="$root/$T/dec" ATT_BUFFER=0x1000000 WAVEWAIT="$root/$WW" "$@" \
+    timeout 60 "$TOOLS/att-warm.sh" "$T/warm-$name" -- true 2>&1) || rc=$?
+}
+printf '#!/bin/sh\necho "$*" >> %s/rocargs\nwhile [ $# -gt 0 ]; do case $1 in -d) d=$2;; --att) att=1;; esac; shift; done\nmkdir -p $d\nif [ -n "$att" ]; then cp -r %s/fixtures/app/. $d/; else cp "${FAKE_CSV:-%s/fixtures/rank/1_kernel_trace.csv}" $d/1_kernel_trace.csv; fi\n' "$root/$T" "$root" "$root" > "$T/fake-warm"
+chmod +x "$T/fake-warm"
+warm top
+top=$(sed -nE '/^ *[0-9.]+%/{s/^ *[0-9.]+% +[0-9.]+ +[0-9]+ +[0-9.]+ +[0-9]+ +(.*)$/\1/p;q}' <<<"$("$WW" rank fixtures/rank)")
+[ "$rc" = 0 ] && has "warm: ${top:-?} iteration 3 of 5" || no warm "fixtures/rank: want 'warm: <top kernel> iteration 3 of 5' (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+a=$(grep -- '--att ' "$T/rocargs" || true)
+[[ $a == *"--kernel-include-regex"* && $a == *"--kernel-iteration-range [3-3]"* ]] || no warm "pass 2 must receive --kernel-include-regex and --kernel-iteration-range [3-3]: '$a'"
+warm pick ATT_KERNEL=miopenSp3
+[ "$rc" = 0 ] && has "warm: miopenSp3AsmConv_v30_3_1_gfx11_fp32_f2x3_stride1 iteration 3 of 5" || no warm "ATT_KERNEL=miopenSp3 must pick that kernel (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+head -2 fixtures/rank/1_kernel_trace.csv > "$T/one.csv"
+warm one FAKE_CSV="$root/$T/one.csv"
+a=$(grep -- '--att ' "$T/rocargs" || true)
+[ "$rc" = 0 ] && has "WARN warm:" && [[ $a != *"--kernel-iteration-range"* ]] || no warm "a kernel with one dispatch must fall back to the cold capture with a WARN (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-300) args '$a'"
 [ "$bad" = 0 ] || exit 1
 echo "ok capture: usb preferred, offline and unauthorized skipped, one lock per phone, verdict, warm args"

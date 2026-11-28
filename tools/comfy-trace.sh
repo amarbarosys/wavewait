@@ -16,7 +16,7 @@ flow=${FLOW:-$HOME/Projects/imports/comfy-workflows/templates/3d_pixal3d_trellis
 wf=${WORKFLOW:-$HOME/Projects/homeless-sim/tools/comfy_workflow.py}
 image=${IMAGE:-assetgen_bench_slat.png}; steps=${ASSET_STEPS:-0.75}; floor=${MIN_FREE_GB:-15}
 if [ -z "${COMFY_TRACE_INNER:-}" ]; then
-  exec gpu-wait run --vram 20 --timeout 1200 --label comfy-trace -- env -u HSA_OVERRIDE_GFX_VERSION COMFY_TRACE_INNER=1 KEEP_WAVES="${KEEP_WAVES:-}" IMAGE="$image" ASSET_STEPS="$steps" COMFYUI_ENABLE_MIOPEN="${COMFYUI_ENABLE_MIOPEN:-}" MIN_FREE_GB="$floor" COMFY="$comfy" FLOW="$flow" WORKFLOW="$wf" "$0" "$@"
+  exec gpu-wait run --vram 20 --timeout 1200 --label comfy-trace -- env -u HSA_OVERRIDE_GFX_VERSION COMFY_TRACE_INNER=1 KEEP_WAVES="${KEEP_WAVES:-}" IMAGE="$image" ASSET_STEPS="$steps" OMP_NUM_THREADS="${OMP_NUM_THREADS:-}" ATTN="${ATTN:-}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-}" COMFYUI_ENABLE_MIOPEN="${COMFYUI_ENABLE_MIOPEN:-}" $(env | grep "^ASSET_" | grep -v "^ASSET_STEPS=" | tr "\n" " ") MIN_FREE_GB="$floor" COMFY="$comfy" FLOW="$flow" WORKFLOW="$wf" "$0" "$@"
 fi
 set -m  # a job-controlled server keeps Python's SIGINT handler: a plain background job starts with SIGINT ignored
 [ ! -e "$out" ] || { echo "FAIL trace: $out exists"; exit 1; }
@@ -26,7 +26,7 @@ free_gb() { df --output=avail -BG "$HOME" | tail -1 | tr -dc 0-9; }
 since=$(date '+%F %T')
 resets() { journalctl -k --since "$since" --no-pager 2> /dev/null | grep -c 'GPU reset begin'; }
 cd "$comfy" || { echo "FAIL trace: no $comfy"; exit 1; }
-server=(.venv/bin/python main.py --listen 127.0.0.1 --port 8188 --use-pytorch-cross-attention --reserve-vram 0.5 --disable-pinned-memory)
+server=(.venv/bin/python main.py --listen 127.0.0.1 --port 8188 ${ATTN:---use-pytorch-cross-attention} --reserve-vram 0.5 --disable-pinned-memory)  # ATTN: another attention flag
 if [ "$regex" = --bare ]; then
   "${server[@]}" > "$out/server.log" 2>&1 &
   log=$out/server.log

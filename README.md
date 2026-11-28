@@ -20,15 +20,16 @@ Docs: [`docs/api.md`](docs/api.md) (every subcommand, flag and exit code), [`doc
 |---|---|---|
 | Capture a kernel trace | `tools/att-capture.sh RUNDIR -- CMD...` | gfx1100 (RDNA3), Linux, ROCm rocprofv3 ATT |
 | Per-instruction stall table and causes | `build/wavewait DIR --causes` | gfx1100, x86-64 Linux |
-| Every dispatch of a run, or one in full | `build/wavewait app RUNDIR` | gfx1100, x86-64 Linux |
-| Stalls by instruction class and source line | `build/wavewait DIR --by-class` | gfx1100, x86-64 Linux |
+| Every dispatch of a run, or one in full | `build/wavewait app RUNDIR [--json]` | gfx1100, x86-64 Linux |
+| Stalls by instruction class and source line | `build/wavewait DIR --by-class` or `--by-line [--json]` | gfx1100, x86-64 Linux |
 | Fix hints and exposed (unhidden) cycles | `build/wavewait DIR --hints` | gfx1100, x86-64 Linux |
 | Energy view (J/MH, mJ per token) | `build/wavewait DIR --exposed --watts W` | gfx1100, x86-64 Linux |
-| Whole-process kernel ranking | `build/wavewait rank RUNDIR` | gfx1100 rocprofv3 kernel trace, Linux |
-| Occupancy of a code object | `build/wavewait occ CODEOBJ` | gfx1100 code objects |
-| Diff two captures | `build/wavewait diff A B` | gfx1100, x86-64 Linux |
-| Budget gate for CI | `build/wavewait budget FILE DIR` | gfx1100, x86-64 Linux |
-| JSON output for scripts and agents | `build/wavewait DIR --json` | gfx1100, x86-64 Linux |
+| Whole-process kernel ranking | `build/wavewait rank RUNDIR [--wide] [--json]` | gfx1100 rocprofv3 kernel trace, Linux |
+| Occupancy of a code object | `build/wavewait occ CODEOBJ [--json]` | gfx1100 code objects |
+| Diff two captures | `build/wavewait diff A B [--json]` | gfx1100, x86-64 Linux |
+| Budget gate for CI | `build/wavewait budget FILE DIR [--json]` | gfx1100, x86-64 Linux |
+| JSON output for scripts and agents | `build/wavewait DIR --json` (also `--hints`, `--loops`, `--exposed`, `--by-line`, and `app`, `rank`, `occ`, `budget`) | gfx1100, x86-64 Linux |
+| Phone result as JSON | `build/wavewait phone OUT --json` | any phone capture |
 | HTML timeline and GUI window | `build/wavewait DIR --html OUT` | gfx1100, x86-64 Linux; `--gui` needs mojo-imkit |
 | Phone GPU causes, diff and budget | `scripts/ww-phone DEV OUT K.cl` | Android arm64 over adb, no root; Adreno 6xx (oneplus), Mali (samsung) |
 
@@ -91,22 +92,22 @@ system LLVM 23: ROCm 7.2's objdump prints some gfx11 VOP3 as `.long` and shifts 
 | `wavewait DIR [--top N] [--causes]` | per-instruction stall table, causes. `--top N` cuts an app-dispatch or `--causes` table to the N costliest rows (charged cycles, costliest first) and ends on the cause summary; the plain table of a capture dir stays whole, `--top N` there sizes the ranking below it; `--top 0` prints every row | golden table, cycles conserved, `app --top 3` prints 3 rows |
 | `tools/comfy-prof.sh OUT G1.api.json G2.api.json ...` | kernel profile of any ComfyUI API graph: resident server under rocprofv3 `--kernel-trace`, graphs one after the other (last = warm shot), per shot stage windows, `rank --stages` and the class table; gpu-wait job, `MEM` 36 GB; recipe and the LTX GGUF-dequant finding in `docs/pytorch.md` | needs the GPU; the class table is gated below |
 | `tools/kclass.sh RUNDIR STAGES.tsv [--steps]` | per ComfyUI node (or sampler step) window of a kernel trace: wall, busy union, dispatches, kernel time by class gemm / attn / conv / norm / bitops (GGUF unpack proxy) / elem | `tools/test_kclass.sh`: node lines and counts, shares sum to 100, negative controls |
-| `wavewait rank RUNDIR [--top N]` | every kernel of a whole process from rocprofv3 `--kernel-trace --output-format csv`: share, ms, dispatches, avg us, `mid` (the iteration for a warm `--kernel-iteration-range` capture); PyTorch recipe: `docs/pytorch.md` | total against python's csv sum, quoted C++ names |
+| `wavewait rank RUNDIR [--top N] [--wide] [--json]` | every kernel of a whole process from rocprofv3 `--kernel-trace --output-format csv`: share, ms, dispatches, avg us, `mid` (the iteration for a warm `--kernel-iteration-range` capture); names are cut to the terminal width with `...` in the middle, `--wide` and `--json` keep them whole; PyTorch recipe: `docs/pytorch.md` | total against python's csv sum, quoted C++ names, no line over 200 characters, `--wide` and `--json` hold the 612-character name |
 | `wavewait diff A B [--json]` | two captures aligned by instruction text (LCS): per-row delta, cause shift, +/- rows, total cycles | 28/28 aligned, 1 removed row flagged |
 | `wavewait diff RUN_A RUN_B --kernel K [--top N] [--by-class]` | the same for ONE dispatch of two rocprofv3 ATT run dirs (`--kernel PREFIX` or `--dispatch N`, one selector for both sides). Rows are the N (default 20, `--top 0` = all) that moved the most total cycles (`dcycles`), then the class table, the cause table (cycles A, B, shift) and `total cycles A -> B`. Above 4M cells (`WAVEWAIT_ALIGN_CELLS`) the alignment is Hirschberg's, linear in memory: a 14,000-row kernel diffs in 10 s and 88 MB where the table took 1.2 GB | run dir against itself moves 0 cycles, both alignments agree |
-| `wavewait DIR --json` | rows + totals, stable keys, for scripts and agents | round-trips 28 rows |
+| `wavewait DIR --json` | rows + totals, stable keys, for scripts and agents; the keys end on `schema`, `kernel`, `mism`, `open`, `first_mismatch`, `functions`. With `--hints`, `--loops`, `--exposed` or `--by-line` the object gains `hints`, `loops`, `exposed_rows` or `lines`. Every command has a JSON form (`app`, `rank`, `occ`, `budget`, `phone*`), see `docs/api.md` | round-trips 28 rows; each form parses, a failure is a `FAIL` line and exit 1 (`checks/cli.sh`) |
 | `wavewait DIR --by-class [--watts W --tok-s T]` | charged cycles, share and issues per wave per instruction class: vmem load (`global_/buffer_/tbuffer_/flat_load*`, spill `scratch_*` and `v_readlane`/`v_writelane`, barrier `s_barrier`), vmem store (stores and atomics), smem (`s_load*`, `s_buffer_load*`), lds (`ds_*`), `s_waitcnt` split by counter (vmcnt, lgkmcnt, expcnt, vscnt, depctr, mixed = more than one counter), valu (`v_*`), salu (every other `s_*`, so `s_nop`, `s_clause` and `s_set_inst_prefetch_distance` count here), branch (`s_branch`, `s_cbranch*`), other; `--json` carries the same as `classes`. Cycles are the charged ones and sum to the table total; with W and T also each class's share of the board watts and mJ per token (cycle-share model, upper bound, not a measured split) | classes sum to 12897, issues = awk count |
 | `wavewait DIR --by-line` | costs per source line (DWARF, build with `-g`) | every pc mapped, addr2line agrees |
 | `wavewait DIR --hints` | fix hints from the measured gfx1100 timing (hoist, empty wait, VOPD, LDS bank) and `divergent`: the waves took a branch a different number of times | probe fires all 4, saxpy golden; app_div back edge taken 0..2, silent on uniform kernels |
 | `wavewait DIR --exposed [--top N]` | rows by exposed cycles: the traced SIMD's idle cycles, each shared by the waves alive then, so a wait 8 waves sat in together counts once and cycles another wave issued in count not at all; then occupancy (mean, max waves alive) and the waves per SIMD the code object allows | rows + tail = SIMD idle; one wave slot (`WAVEWAIT_ONLY`) gives exposed = cycles - 1 per issue exactly |
 | `wavewait DIR --exposed --watts W [--mhs M]` | mining / energy view: the W share spent while the traced SIMD issued nothing, J/MH now and if every idle cycle issued at the same W (an upper bound: an idle SIMD still draws clock and leakage power) | no `--watts` = byte-identical `--exposed` output |
-| `wavewait occ CODEOBJ` | per kernel: waves per SIMD it allows and the limit (vgpr, lds, waves), LLVM's rules | 16/16 kernels equal hipcc's `; Occupancy:` (fixtures/occ) |
+| `wavewait occ CODEOBJ [--json]` | per kernel: waves per SIMD it allows and the limit (vgpr, lds, waves), LLVM's rules | 16/16 kernels equal hipcc's `; Occupancy:` (fixtures/occ) |
 | `wavewait budget FILE DIR` rule `exposed N` | max exposed cycles | own value passes, -1 fails |
-| `wavewait app RUNDIR` | every dispatch of a rocprofv3 ATT run, one row per kernel | 2 kernels, saxpy row = its table (38342) |
+| `wavewait app RUNDIR [--top N] [--json]` | every dispatch of a rocprofv3 ATT run, one row per kernel; a line after the table counts the dispatches with no wave on the traced CU (the grid did not reach it); `--top N` keeps the N costliest by cycles | 2 kernels, saxpy row = its table (38342); the table text is byte-identical to before |
 | `wavewait app RUNDIR --dispatch N` / `--kernel NAME` | the full table (and every flag below) of ONE dispatch, walked against its own code object | equals its app row |
 | `wavewait DIR --loops` | charged cycles per innermost loop (backward branch), poll loops flagged `spin` | cycles conserved on the megakernel fixture |
 | `WAVEWAIT_PACKETS=W wavewait ...` | debug: wave W's first 400 packets, the pc each lands on, MISS where the walk lost alignment | - |
-| `wavewait budget FILE DIR` | `cycles N` / `cause NAME PCT` rules, exit 1 naming each broken rule | own numbers pass, -1 cycle and -10% fail |
+| `wavewait budget FILE DIR [--json]` | `cycles N` / `cause NAME PCT` rules, exit 1 naming each broken rule; `--json` lists every rule with its limit, what the capture has and the verdict | own numbers pass, -1 cycle and -10% fail |
 | `wavewait DIR --html OUT` | self-contained per-wave timeline page | 4 lanes x 112 bars |
 | `wavewait DIR [--causes] [--top N] --gui` | the causes and costliest rows in a window (imkit, picture above): starts `build/wavewait-gui` with the same arguments, which `check.sh` builds only when `mojo-imkit` is checked out next to this repo; the CLI never needs it | built when imkit is present |
 | `wavewait sim` | blocked: needs the per-SIMD scheduler (`docs/W7-blocked.md`) | exits 2 |
@@ -131,8 +132,7 @@ A 37 MB trace walks in 294 ms at 48.4 MiB (was 579 ms: a List allocated per pack
 tables, frozen in `src/sqtt_table.mojo`), no Python at analysis time. `tools/from-att.sh` builds `blob_N.bin` + `pcmap.tsv` from
 an ATT run (`llvm-objdump` through `tools/pcmap.awk`). Checked byte-identical against the retired Python analyzer
 (`tools/stalls.py`, deleted; its saxpy table is frozen in `fixtures/golden/`) on the saxpy
-fixture and 8 probe captures (loops and taken branches included). `--kernel PREFIX` picks another program
-(e.g. `probe` for the probe captures).
+fixture and 8 probe captures (loops and taken branches included).
 
 ### `--causes`
 

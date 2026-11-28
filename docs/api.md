@@ -27,7 +27,7 @@ An error that Mojo raises (for example an unknown budget rule) prints its messag
 
 One stall table for a capture dir: pc, average and maximum cycles since the wave's previous packet, waves, text.
 `table` is optional: `wavewait DIR` does the same. With no argument it prints
-`usage: wavewait [table|diff|app|budget] DIR [options]` and exits 1. Output file: none, except `--html`.
+the usage text (as `--help` prints it) and exits 1. Output file: none, except `--html`.
 
 Output flags. Use one per run. If you give several, the first in this order wins:
 `--html`, `--exposed`, `--loops`, `--hints`, `--by-class`, `--by-line`, `--json`, then the table.
@@ -37,7 +37,7 @@ Output flags. Use one per run. If you give several, the first in this order wins
 | `--top N` | rows to print, default 10; `--top 0` prints every row. It cuts an `app` dispatch table and every `--causes` table to the N costliest rows and ends on the cause summary. The plain table of a capture dir stays whole; N there sizes the ranking below it |
 | `--causes` | moves each wait's cost onto the `s_waitcnt` or `s_barrier` that held the wave and labels each row with a cause. Total cycles stay the same |
 | `--json` | rows, totals, causes and classes as JSON with stable keys |
-| `--by-class` | charged cycles, share and issues per wave, per instruction class |
+| `--by-class` | charged cycles, share and issues per wave, per instruction class (vmem load, vmem store, smem, lds, waitcnt by counter, spill = `scratch_*` plus `v_readlane`/`v_writelane`, barrier = `s_barrier`, VALU, ...) |
 | `--by-line` | cost per source line (DWARF; build the kernel with `-g`) |
 | `--hints` | fix hints from the measured gfx1100 timing: hoist, empty wait, VOPD pair, LDS bank, and `divergent` |
 | `--exposed` | rows by exposed cycles (the traced SIMD's idle cycles), then occupancy. Uses `--top` |
@@ -100,6 +100,21 @@ Exit 3 on a walk with `mism` > 0.
 One line per kernel of a code object: `N limit name`. `N` is the waves per SIMD the kernel allows; `limit` is
 `vgpr`, `lds` or `waves` (LLVM's rules). Exit 0.
 
+### `wavewait -h | --help | help`
+
+Prints the usage of every subcommand and flag and exits 0. `wavewait` with no argument prints the same text and exits 1.
+
+### `wavewait phone OUT` · `phone-diff OLD NEW` · `phone-budget OUT FILE`
+
+Phone GPU captures from `scripts/ww-phone` (no SQTT on a phone: one cause per kernel, not per instruction). `OUT` holds
+`counters.tsv`, `list`, `run.txt` (and `causes.tsv` on Mali, else `assets/adreno-causes.tsv` maps the counters).
+
+| command | output | exit |
+|---|---|---|
+| `phone OUT` | the cause table (alu, mem, fetch, efu, branch, wait, ls, tex: share and cycles per us) and `top cause: NAME -> advice` | 0; 1 `FAIL ...` |
+| `phone-diff OLD NEW` | kernel time and per-cause cycles of NEW against OLD | 0; 1 `FAIL ...` |
+| `phone-budget OUT FILE` | rules `us N [+P%]`, `cycles N [+P%]`, `cause NAME P`; one `OVER ...` line per broken rule | 0 all met; 1 any `OVER` |
+
 ### `wavewait sim`
 
 Blocked. Prints a message and exits 2.
@@ -119,6 +134,12 @@ Blocked. Prints a message and exits 2.
 | `tools/att-capture.sh RUNDIR -- CMD [ARGS...]` | a guarded `rocprofv3 --att` capture of CMD: buffer cap, hang watcher, timeout | 0 ok; 1 `FAIL att: ...`; 2 usage | `RUNDIR` (new or empty) and `RUNDIR.log` |
 | `tools/from-att.sh RUNDIR OUT [CODE_OBJECT_ID]` | turn an ATT run into a capture dir; code object id defaults to 2 | 0 ok; 1 `FAIL att` or `FAIL code object` | `OUT/blob_N.bin`, `OUT/pcmap.tsv` |
 | `tools/run_hsaco KERNEL.hsaco SYMBOL GRID BLOCK [BYTES\|iN ...]` | launch one kernel of a gfx1100 code object through HIP. `GRID` and `BLOCK` are `x[,y[,z]]`; a number is a device buffer of that many bytes (filled with 1.0f); `iN` is an int32 value | 0 ok; 1 `FAIL ...`; 2 usage | none (prints the first 4 floats of each buffer) |
+| `scripts/ww-phone DEV OUT K.cl [N] [MB]` | record an OpenCL kernel's GPU counters on an attached phone (`oneplus`, `xiaomi`, `flip`, `samsung`) over adb, no root; `K.GEN.cl` and `K.adreno.cl` / `K.mali.cl` next to `K.cl` win on that GPU | 0 ok; 1 `FAIL ...`; 2 usage | `OUT/` |
+| `scripts/ww-phone-race DEV OUT ROUNDS ARMS.tsv` | kernel variants interleaved per round: best and median us, checksum, instructions | 0 ok; 1 `FAIL ...` | `OUT/race.tsv` |
+| `scripts/ww-phone-ab OUT ARMS [ROUNDS] [SUS]` | A/B of kernels where no counter is readable (`DEV=xiaomi\|flip`): GPU event time, checksum, output hash, optional sustained run with battery W | 0 ok; 1 `FAIL ...` | `OUT/` |
+| `scripts/ww-phone-sustain DEV OUT K.cl [SECS] [N] -- ARGS` | a 60 s run: runs/s first against last 10 s, battery W, mJ per run | 0 ok; 1 `FAIL ...` | `OUT/` |
+| `scripts/ww-perfetto DEV OUT K.cl` · `scripts/ww-ablate DEV OUT K.cl` | vendor GPU counters under Perfetto; per-line cost by re-recording with each body line removed | 0 ok; 1 `FAIL ...` | `OUT/` |
+| `scripts/check-live-phone.sh [oneplus\|samsung\|xiaomi\|flip] [freeze]` | re-record the probes on an attached phone and check each top cause; `PENDING` when no phone is attached | 0 pass; 1 `FAIL ...` | `.work/` |
 | `tools/doctor.sh` | one line per need: binary built, `llvm-objdump`, `rocprofv3`, decoder library, `/dev/kfd`, a gfx1100 GPU | 0 all ok; 1 any `FAIL` | none |
 | `tools/att-audit.sh RUNDIR...` | re-walk ATT runs and compare each dispatch with AMD's decoder (`OLD=path` adds an older binary's cycles) | 0 ok; 1 any failure | none |
 | `tools/perf-receipt.sh RUNDIR...` | wall time and peak RSS of `app` per run dir | 0 ok; 1 no binary | none |

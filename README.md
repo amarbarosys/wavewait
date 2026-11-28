@@ -12,7 +12,7 @@ Shows, per instruction, how many cycles each wave waited before it issued.
 
 `tools/doctor.sh` says what this machine still needs to capture, with the fix.
 
-Docs: [`docs/api.md`](docs/api.md) (every subcommand, flag and exit code), [`docs/design.md`](docs/design.md) (layout, data flow, memory, what was rejected), [`docs/pytorch.md`](docs/pytorch.md) (whole PyTorch process).
+Docs: [`docs/api.md`](docs/api.md) (every subcommand, flag and exit code), [`docs/design.md`](docs/design.md) (layout, data flow, memory, what was rejected), [`docs/pytorch.md`](docs/pytorch.md) (whole PyTorch process). `build/wavewait --help` lists every subcommand and flag; Adreno and Mali phones: [`docs/DEVICES.md`](docs/DEVICES.md).
 
 ## Use: rocprofv3 ATT
 
@@ -75,7 +75,7 @@ system LLVM 23: ROCm 7.2's objdump prints some gfx11 VOP3 as `.long` and shifts 
 | `wavewait diff A B [--json]` | two captures aligned by instruction text (LCS): per-row delta, cause shift, +/- rows, total cycles | 28/28 aligned, 1 removed row flagged |
 | `wavewait diff RUN_A RUN_B --kernel K [--top N] [--by-class]` | the same for ONE dispatch of two rocprofv3 ATT run dirs (`--kernel PREFIX` or `--dispatch N`, one selector for both sides). Rows are the N (default 20, `--top 0` = all) that moved the most total cycles (`dcycles`), then the class table, the cause table (cycles A, B, shift) and `total cycles A -> B`. Above 4M cells (`WAVEWAIT_ALIGN_CELLS`) the alignment is Hirschberg's, linear in memory: a 14,000-row kernel diffs in 10 s and 88 MB where the table took 1.2 GB | run dir against itself moves 0 cycles, both alignments agree |
 | `wavewait DIR --json` | rows + totals, stable keys, for scripts and agents | round-trips 28 rows |
-| `wavewait DIR --by-class [--watts W --tok-s T]` | charged cycles, share and issues per wave per instruction class: vmem load (`global_/buffer_/tbuffer_/flat_/scratch_load*`), vmem store (stores and atomics), smem (`s_load*`, `s_buffer_load*`), lds (`ds_*`), `s_waitcnt` split by counter (vmcnt, lgkmcnt, expcnt, vscnt, depctr, mixed = more than one counter), valu (`v_*`), salu (every other `s_*`, so `s_nop`, `s_clause` and `s_set_inst_prefetch_distance` count here), branch (`s_branch`, `s_cbranch*`), other; `--json` carries the same as `classes`. Cycles are the charged ones and sum to the table total; with W and T also each class's share of the board watts and mJ per token (cycle-share model, upper bound, not a measured split) | classes sum to 12897, issues = awk count |
+| `wavewait DIR --by-class [--watts W --tok-s T]` | charged cycles, share and issues per wave per instruction class: vmem load (`global_/buffer_/tbuffer_/flat_load*`, spill `scratch_*` and `v_readlane`/`v_writelane`, barrier `s_barrier`), vmem store (stores and atomics), smem (`s_load*`, `s_buffer_load*`), lds (`ds_*`), `s_waitcnt` split by counter (vmcnt, lgkmcnt, expcnt, vscnt, depctr, mixed = more than one counter), valu (`v_*`), salu (every other `s_*`, so `s_nop`, `s_clause` and `s_set_inst_prefetch_distance` count here), branch (`s_branch`, `s_cbranch*`), other; `--json` carries the same as `classes`. Cycles are the charged ones and sum to the table total; with W and T also each class's share of the board watts and mJ per token (cycle-share model, upper bound, not a measured split) | classes sum to 12897, issues = awk count |
 | `wavewait DIR --by-line` | costs per source line (DWARF, build with `-g`) | every pc mapped, addr2line agrees |
 | `wavewait DIR --hints` | fix hints from the measured gfx1100 timing (hoist, empty wait, VOPD, LDS bank) and `divergent`: the waves took a branch a different number of times | probe fires all 4, saxpy golden; app_div back edge taken 0..2, silent on uniform kernels |
 | `wavewait DIR --exposed [--top N]` | rows by exposed cycles: the traced SIMD's idle cycles, each shared by the waves alive then, so a wait 8 waves sat in together counts once and cycles another wave issued in count not at all; then occupancy (mean, max waves alive) and the waves per SIMD the code object allows | rows + tail = SIMD idle; one wave slot (`WAVEWAIT_ONLY`) gives exposed = cycles - 1 per issue exactly |
@@ -140,6 +140,42 @@ The decoder streams (no packet list): 11 MB trace 72 -> 23 MB peak, of which 11 
 
 `./check.sh` (CPU only): `tools/amd_oracle.py` checks every ATT fixture against AMD's own decoder (`code.json`): hits
 equal waves on every pc, each `s_waitcnt` within 1 cycle per wave. stall table of `fixtures/saxpy_cu` is aligned (28 instructions x 4 waves), Mojo == golden, `--causes` conserves cycles.
+
+## Phone GPUs (Adreno)
+
+No SQTT on Adreno, so a phone gives causes per kernel, not per instruction. `scripts/ww-phone DEV OUT K.cl [N] [MB]`
+builds `tools/wwk.c` with the NDK, pushes it, reads every KGSL counter around N enqueues of an OpenCL kernel
+`k(__global float *a, int n)` and an idle window, pulls the result and prints `wavewait phone OUT`:
+
+```
+cause    share  cycles/us
+alu         64%      1595
+mem          1%        39
+fetch       14%       370
+top cause: alu -> ALU bound: cut instructions per element ...
+```
+Works on oneplus (Adreno 640, no root). xiaomi (Adreno 840, Android 17) and flip (Adreno 730) keep counter reads closed (KGSL `perfcounter`=0 or EPERM;
+writing it reboots the phone, so no tool here does). Countable names: Mesa `assets/adreno/aNxx_perfcntrs.xml`.
+Rules that cost a reboot, devices and what each gives: `docs/DEVICES.md`.
+
+```
+wavewait phone-diff OLD NEW        kernel time + per-cause cycles, NEW against OLD
+wavewait phone-budget OUT FILE     "us N" / "cause NAME P" caps, exit 1 + OVER lines
+scripts/ww-perfetto DEV OUT K.cl   path 3: vendor GPU counter producer under Perfetto, busy-window means
+scripts/ww-ablate DEV OUT K.cl     per-line cost: re-record with each body line removed (declarations zeroed)
+scripts/ww-phone-race DEV OUT ROUNDS ARMS.tsv   kernel variants interleaved per round: best/median us, checksum, instructions
+scripts/ww-phone-sustain oneplus OUT K.cl [SECS] [N] -- ARGS   60 s run: runs/s first vs last 10 s, battery W, mJ per run
+scripts/ww-phone-ab OUT ARMS [ROUNDS] [SUS]   A/B of kernels where no counter is readable (xiaomi, DEV=flip): GPU event time, checksum, output hash, optional sustained run with battery W
+scripts/check-live-phone.sh [oneplus|samsung|xiaomi|flip] [freeze]   re-record the probes on an attached phone and check each top cause; PENDING when absent
+build/wwdis PROGRAM.bin GPU_ID     Adreno listing of OUT/program.bin (Mesa ir3 via the tinymesa wheel); ww-phone writes OUT/listing.s
+```
+Any OpenCL kernel: `scripts/ww-phone DEV OUT K.cl N MB -- buf:MB f32:V i32:V local:BYTES k=NAME g=GLOBAL l=LOCAL [chk]`
+(`chk` fills buffers with fixed bytes and prints a checksum of the last one, to compare kernel versions).
+Budgets take `cycles N [+P%]` (shader busy cycles, clock-free) next to `us`. A worked example, a Q4 GEMV made 13x
+faster with these tools: `docs/DEVICES.md`.
+
+Mali (Arm Bifrost/Valhall): `scripts/ww-phone samsung OUT K.cl ...` runs `tools/wwm.cpp` (Arm libGPUCounters, no root) and
+`assets/mali-causes.tsv` (alu, wait, ls, branch, tex). Build steps: the header of `tools/wwm.cpp`. Devices and results: `docs/DEVICES.md`.
 
 ## For coding agents
 

@@ -14,7 +14,8 @@ Measured, not modelled: which instruction each wave waited on, for how many cycl
 - Before and after every kernel edit. Judge the edit by `diff`, not by end-to-end time alone.
 - To keep a win: put a `budget` file in the kernel repo's check.
 
-Not for CPU kernels (use `perf`), other GPUs (gfx1100 only), or a noisy machine (fix the clocks first).
+Not for CPU kernels (use `perf`), or a noisy machine (fix the clocks first). Per-instruction SQTT is gfx1100 only; phone
+GPUs (Adreno, Mali) get per-kernel causes instead, see "Phone GPUs" below.
 
 ## Install from a clone
 
@@ -71,6 +72,22 @@ A code object with no host program: `tools/att-capture.sh RUN -- tools/run_hsaco
 - **Several dispatches in one `from-att.sh` capture dir are merged.** Prefer `app RUNDIR --dispatch N`.
 - **`wavewait sim` is blocked** (exit 2). There is no prediction without the GPU.
 - Peak memory is small (24 MB on an 11 MB trace), but `--by-line` starts an `llvm-dwarfdump` child.
+
+## Phone GPUs
+
+No SQTT on a phone: counters give a cause per kernel, not per instruction. Needs `adb` and the NDK; never write
+`/sys/class/kgsl/*` (it reboots some phones) and run every adb call under `timeout`. Rules: "Safety rules" in `docs/DEVICES.md`.
+
+```bash
+scripts/ww-phone DEV OUT K.cl [N] [MB]        # OpenCL kernel on oneplus (Adreno 640) or samsung (Mali); then: build/wavewait phone OUT
+build/wavewait phone-diff OLD NEW             # kernel time and per-cause cycles, NEW against OLD
+build/wavewait phone-budget OUT FILE          # "us N" and "cause NAME P" caps; exit 1 with OVER lines
+scripts/ww-phone-race DEV OUT ROUNDS ARMS.tsv # kernel variants interleaved per round: best/median us, checksum
+scripts/ww-phone-ab OUT ARMS [ROUNDS] [SUS]   # where no counter is readable (xiaomi Adreno 840, DEV=flip Adreno 730)
+```
+
+Compare variants only inside one race (GPU clocks drift between sessions). Devices, results and the per-GPU kernel
+picks: `docs/DEVICES.md`.
 
 ## Gate
 

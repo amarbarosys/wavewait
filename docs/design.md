@@ -28,6 +28,9 @@ rocprofv3 --att ──► RUNDIR/*.att (raw SQTT) + code objects + code.json
   `diff.mojo` and `rank.mojo` never touch the decoder.
 - `app.mojo` builds the code map per dispatch from that dispatch's own code object, so a run with many kernels needs
   no merge step.
+- `phone.mojo` is a separate path: no trace, no Row record. A phone capture (`scripts/ww-phone`, counters read by
+  `tools/wwk.c` or `tools/wwm.cpp`) is a few TSV files; `phone`, `phone-diff` and `phone-budget` map the shader cycle
+  counters to causes through `assets/adreno-causes.tsv` (or the capture's own `causes.tsv` on Mali).
 
 ## Memory model
 

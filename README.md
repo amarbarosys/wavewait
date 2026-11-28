@@ -1,7 +1,7 @@
 # wavewait
 
 <!-- badges -->
-[![check](https://github.com/amarbarosys/wavewait/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/amarbarosys/wavewait/actions/workflows/check.yml) [![latest release](https://img.shields.io/github/v/release/amarbarosys/wavewait)](https://github.com/amarbarosys/wavewait/releases/latest) [![license](https://img.shields.io/github/license/amarbarosys/wavewait)](https://github.com/amarbarosys/wavewait/blob/main/LICENSE) [![checks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/amarbarosys/wavewait/badges/checks.json)](https://github.com/amarbarosys/wavewait/actions/workflows/check.yml)
+[![check](https://github.com/amarbarosys/wavewait/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/amarbarosys/wavewait/actions/workflows/check.yml) [![latest release](https://img.shields.io/github/v/release/amarbarosys/wavewait)](https://github.com/amarbarosys/wavewait/releases/latest) [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/amarbarosys/wavewait/blob/main/LICENSE) [![checks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/amarbarosys/wavewait/badges/checks.json)](https://github.com/amarbarosys/wavewait/actions/workflows/check.yml)
 <!-- /badges -->
 
 Cycle-level stall profile of any gfx1100 kernel (hipcc, Mojo, hand asm) from a real SQTT thread trace

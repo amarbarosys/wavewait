@@ -1,5 +1,7 @@
 [workspace]
 name = "wavewait"
+version = "1.2.0"
+license = "Apache-2.0"
 channels = ["https://conda.modular.com/max", "conda-forge"]
 platforms = ["linux-64"]
 

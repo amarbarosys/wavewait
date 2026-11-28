@@ -17,7 +17,7 @@ comptime WAVEEND = 2
 comptime INST = 3
 comptime JUMP = 3
 comptime IMM_MASK = 6
-comptime TRACED_CU = 3  # the WGP both capture recipes target (SQTT_WGP_PROBE=3, --att-target-cu 3)
+comptime TRACED_CU = 3  # the WGP the capture targets (rocprofv3 --att-target-cu 3, tools/att-capture.sh): the only one that emits instruction tokens
 
 comptime TL_CAP = 64  # Gantt lanes kept in the timeline (the wave count itself is reported)
 
@@ -409,7 +409,7 @@ def pcmap_of(codeobj: String) raises -> Pcmap:
     """The code map of a code object, built in Mojo: llvm-objdump disassembly, pc -> (size, dword, text).
 
     The system LLVM prints the gfx11 VOP3 forms correctly (ROCm's objdump prints some of them as
-    .long and shifts every later pc), the same choice tools/export.py makes."""
+    .long and shifts every later pc)."""
     var pm = Pcmap()
     var out = subprocess.run("/usr/bin/llvm-objdump -d --mcpu=gfx1100 '" + codeobj + "'")
     for line in out.split("\n"):
@@ -497,6 +497,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
     var dump_all = dump_s == "all"
     var dump_w = -1 if dump_all else atol(dump_s, 10)
     var only_w = atol(getenv("WAVEWAIT_ONLY", "-1"), 10)  # check: walk one wave slot (never two waves alive at once)
+    var cu_waves = List[Int](length=16, fill=0)  # WAVESTARTs per CU (wgp | sa << 3) in the blobs without instruction packets: says why a trace is empty
+    var any_inst = False
     var keep = Dict[Int, Bool]()
     for k in starts:
         keep[k] = True
@@ -510,6 +512,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         var cand = 0xF
         var seen = 0  # packets judged; 1024 decide (the SIMDs still left then are indistinguishable: take the lowest)
         while (not has_inst or (simd < 0 and cand & (cand - 1) and seen < 1024)) and p.next():
+            if p.kind == WAVESTART:
+                cu_waves[p.unit() // 4] += 1
             if (p.kind == WAVESTART or p.kind == WAVEEND) and p.unit() // 4 == TRACED_CU:
                 alive[p.simd()] = alive[p.simd()] | 1 << p.wave() if p.kind == WAVESTART else alive[p.simd()] & ~(1 << p.wave())
             elif p.kind >= INST and not (p.kind == INST and bits(p.reg, 19, 13) >= 0x50 and bits(p.reg, 19, 13) <= 0x66):
@@ -521,6 +525,7 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     if alive[sd] & m != m:
                         keep &= ~(1 << sd)
                 cand = keep if keep else cand  # a packet no SIMD explains (a wave started before the trace) decides nothing
+        any_inst = any_inst or has_inst
         if not has_inst:
             continue
         # the traced (cu, simd): AMD's when given (slot liveness cannot tell two SIMDs apart that run alike: kinestride's
@@ -711,7 +716,20 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
             print("FAIL walk: " + String(mismatches) + " packets matched no instruction, 0 walked; first: " + an.first_mismatch)
             exit(3)
         if strict:
-            print("FAIL trace: no instruction packets for the traced SIMD (capture with SQTT_WGP_PROBE=3)")
+            var n = 0
+            var cus = String("")
+            for c in range(16):
+                n += cu_waves[c]
+                cus += ("," if cus else "") + String(c) if cu_waves[c] else ""
+            var how = "capture with tools/att-capture.sh (README Limits)"
+            if any_inst:
+                print("FAIL trace: instruction packets found but no wave was walked (no WAVESTART of the traced SIMD)")
+            elif cu_waves[TRACED_CU]:
+                print("FAIL trace: no instruction packets: " + String(n) + " waves started on CU " + cus + ", " + String(cu_waves[TRACED_CU]) + " on CU 3, but none issued an instruction token: the capture did not trace CU 3 (rocprofv3 --att-target-cu 3, tools/att-capture.sh, README Limits)")
+            elif n:
+                print("FAIL trace: no instruction packets: " + String(n) + " waves started on CU " + cus + ", 0 on CU 3 (the only CU that emits instruction tokens): launch 192 or more workgroups, " + how)
+            else:
+                print("FAIL trace: no instruction packets: no wave started in the trace: launch 192 or more workgroups so that a wave lands on CU 3, " + how)
             exit(1)
         return an^
     var names = cause_names()

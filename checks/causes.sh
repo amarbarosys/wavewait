@@ -67,4 +67,21 @@ WAVEWAIT_PACKETS=all "$WW" app fixtures/app --dispatch 1 --causes --top 0 > .wor
 want=$(oracle < .work/causes/saxpy8.dump | awk -F'\t' '$1=="issue wait"{print $2+0}')
 got=$(summary < .work/causes/saxpy8.dump | awk -F'\t' '$1=="issue wait"{print $2+0}')
 [ "${want:-0}" -gt 0 ] && [ "${want:-0}" = "${got:-0}" ] || fail causes "saxpy 8 waves: issue wait oracle '${want:-}', summary '${got:-}' (want equal and above 0)"
+# an empty trace says why: the capture dirs below hold saxpy_att's code map and a blob that has no instruction packet
+# (the runtime fill dispatch's .att of fixtures/app, an empty file, a cut of saxpy_att's blob after waves started on
+# other CUs, and after waves started on CU 3 itself)
+t=.work/causes/empty; rm -rf "$t"; mkdir -p "$t"; cp fixtures/saxpy_att/pcmap.tsv "$t/"
+trace_text() { # NAME BLOB WANT-REGEX
+  local o r=0; o=$("$WW" "$t" --top 0 2>&1) || r=$?
+  [ "$r" = 1 ] && grep -qE "$3" <<<"$o" || fail trace-text "$1: exit $r, want exit 1 and /$3/, got: $o"
+  grep -qE 'SQTT_WGP_PROBE|export\.py' <<<"$o" && fail trace-text "$1: names a retired path: $o" || true
+}
+cp fixtures/app/hercule/*_2.att "$t/blob_0.bin"
+trace_text "fill dispatch" x '^FAIL trace: no instruction packets: no wave started in the trace: launch 192 or more workgroups.*tools/att-capture\.sh \(README Limits\)$'
+: > "$t/blob_0.bin"
+trace_text "empty blob" x '^FAIL trace: no instruction packets: no wave started in the trace'
+head -c 1200 fixtures/saxpy_att/blob_0.bin > "$t/blob_0.bin"
+trace_text "waves elsewhere" x '^FAIL trace: no instruction packets: 10 waves started on CU 9,10, 0 on CU 3 \(the only CU that emits instruction tokens\): launch 192 or more workgroups, capture with tools/att-capture\.sh \(README Limits\)$'
+head -c 1500 fixtures/saxpy_att/blob_0.bin > "$t/blob_0.bin"
+trace_text "waves on CU 3" x ' 8 on CU 3, but none issued an instruction token: the capture did not trace CU 3 \(rocprofv3 --att-target-cu 3, tools/att-capture\.sh, README Limits\)$'
 exit $rc

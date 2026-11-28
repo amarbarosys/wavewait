@@ -3,3 +3,5 @@ __pycache__/
 .pixi/
 .work/
 .claude/
+.herd-inbox/
+.rocprofv3/

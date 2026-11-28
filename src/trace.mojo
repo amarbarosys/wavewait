@@ -210,23 +210,30 @@ struct Table(Movable):
         self.cpeak[i] = max(self.cpeak[i], own + extra)
 
 
-def pclass(kind: Int, op: Int) -> String:
-    """Instruction class a packet can belong to (the CLASS table of the retired Python analyzer)."""
+comptime CLASSES = "vskbrmgi"  # the classes pclass returns; a pc's mask holds one bit each, so the walk never compares text
+
+
+def pclass(kind: Int, op: Int) -> Int:
+    """The mask bit of the instruction class a packet can belong to (the CLASS table of the retired Python analyzer)."""
     if kind == INST:
         if op == 0 or op == 0x72:
-            return "s"
+            return 1 << 1  # s
         if op == 1:
-            return "k"
+            return 1 << 2  # k
         if op >= 3 and op <= 5:
-            return "b"
+            return 1 << 3  # b
         if op == 9:
-            return "m"
+            return 1 << 5  # m
         if op == 0x13:
-            return "r"
+            return 1 << 4  # r
         if op >= 0x1C and op <= 0x36:  # FLAT, GLOBAL, LDS, then BUF 0x2f-0x36 (buffer_gl*_inv of every grid barrier)
-            return "g"
-        return "v"  # VALU reported as INST: transcendental, 64-bit, cmpx
-    return "i" if kind >= 5 else "v"  # IMMEDIATE, IMMEDIATE_MASK / VALUINST
+            return 1 << 6  # g
+        return 1  # v: VALU reported as INST: transcendental, 64-bit, cmpx
+    return 1 << 7 if kind >= 5 else 1  # i: IMMEDIATE, IMMEDIATE_MASK / v: VALUINST
+
+
+def cname(bit: Int) -> String:
+    return String(CLASSES[byte=Int(count_trailing_zeros(bit))])
 
 
 def starts_any(t: String, prefixes: List[String]) -> Bool:
@@ -256,7 +263,9 @@ def fits(c: String, t: String) -> Bool:
     return starts_any(t, ["s_waitcnt", "s_clause", "s_nop", "s_sleep", "s_endpgm", "s_set", "s_inst", "s_icache", "s_version"]) or starts_any(t, mem)
 
 
-comptime CLASSES = "vskbrmgi"  # the classes pclass returns; a pc's mask holds one bit each, so the walk never compares text
+comptime WAIT = 1 << 8  # s_waitcnt / s_barrier: holds the wave, the next issue pays for it
+comptime CODE_END = 1 << 9  # s_code_end: no wave runs there
+comptime REGOP = 1 << 10  # the instruction computes a jump target (regops holds how)
 comptime HAS = 1 << 14
 comptime DELAY = 1 << 15
 
@@ -268,20 +277,39 @@ def at(ref m: List[UInt16], first: Int, a: Int) -> Int:
     return Int(m.unsafe_ptr()[i]) if 0 <= i and i < len(m) and a & 3 == 0 else 0
 
 
-def masks(ref pm: Pcmap) raises -> List[UInt16]:
-    """Flat by (pc - first) // 4: which packet classes fit the instruction there, built once per code map."""
-    var top = pm.first
-    var lo = pm.first
-    for a in pm.text.keys():
-        top = max(top, a)
-    var m = List[UInt16](length=(top - lo) // 4 + 1, fill=0)
-    for it in pm.text.items():
-        var v = HAS | (DELAY if it.value.startswith("s_delay_alu") else 0)
-        for i in range(8):
-            if fits(String(CLASSES[byte=i]), it.value):
-                v |= 1 << i
-        m[(it.key - lo) // 4] = UInt16(v)
-    return m^
+@always_inline
+def flat(ref m: List[UInt8], first: Int, a: Int) -> Int:
+    """A flat byte of pc a (its size), the pc being in the map."""
+    return Int(m.unsafe_ptr()[(a - first) >> 2])
+
+
+struct Flat(Movable):
+    """The code map as flat lists by (pc - first) // 4, built once per code map: the walk never hashes a pc or compares text."""
+
+    var mask: List[UInt16]  # which packet classes fit the instruction there, and the WAIT/CODE_END/REGOP/HAS/DELAY bits
+    var size: List[UInt8]
+    var regop: List[UInt16]  # sgpr << 3 | PC_* (0: none)
+
+    def __init__(out self, ref pm: Pcmap) raises:
+        var top = pm.first
+        for a in pm.text.keys():
+            top = max(top, a)
+        var n = (top - pm.first) // 4 + 1
+        self.mask = List[UInt16](length=n, fill=0)
+        self.size = List[UInt8](length=n, fill=0)
+        self.regop = List[UInt16](length=n, fill=0)
+        for it in pm.text.items():
+            var t = it.value
+            var v = HAS | (DELAY if t.startswith("s_delay_alu") else 0) | (WAIT if is_wait(t) else 0) | (CODE_END if t.startswith("s_code_end") else 0)
+            for i in range(8):
+                if fits(String(CLASSES[byte=i]), t):
+                    v |= 1 << i
+            var k = (it.key - pm.first) // 4
+            if it.key in pm.regop:
+                v |= REGOP
+                self.regop[k] = UInt16(pm.regop[it.key])
+            self.mask[k] = UInt16(v)
+            self.size[k] = UInt8(pm.size[it.key])
 
 
 def lit(t: String) raises -> Int:
@@ -432,7 +460,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
     of the dispatch (slot << 40 | start time), the only ones walked when given; entry: the kernel's first pc (the lowest pc
     of the code object when unknown or not in the map)."""
     var start_pc = entry if entry in pm.text else pm.first
-    var fit = masks(pm)
+    var fl = Flat(pm)
+    ref fit = fl.mask
     var f0 = pm.first
     var tab = Table(f0, len(fit))
     var start = -1  # pc of the first traced instruction
@@ -440,8 +469,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
     var an = Analysis()
     an.dir = label
     an.kernel = pm.names.get(start_pc, pm.symbol)  # the function the waves enter, not the lowest one of the object
-    var tl_lane = Dict[Int, Int]()  # wave -> timeline lane (-1: past the cap)
-    var tl_last = Dict[Int, Int]()  # wave -> index of its last timeline entry
+    var tl_lane = List[Int](length=32, fill=-1)  # by wave slot: timeline lane (-1: none, or past the cap)
+    var tl_last = List[Int](length=32, fill=-1)  # and the index of its last timeline entry
     var dump_w = atol(getenv("WAVEWAIT_PACKETS", "-1"), 10)  # debug: print this wave's packets and the pc each lands on
     var only_w = atol(getenv("WAVEWAIT_ONLY", "-1"), 10)  # check: walk one wave slot (never two waves alive at once)
     var keep = Dict[Int, Bool]()
@@ -534,14 +563,13 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                         continue  # OTHER_ ops: memory ops of the other SIMD
                     var a = pc[w]
                     while at(fit, f0, a) & DELAY:  # never emits a packet
-                        a += pm.size[a]
+                        a += flat(fl.size, f0, a)
                     if not at(fit, f0, a) & HAS:  # walked off the code map (wrong code object): drop the wave
                         mismatches += 1
                         pc[w] = -1
                         alive_n -= 1
                         continue
-                    var c = pclass(p.kind, opv)
-                    var cb = 1 << String(CLASSES).find(c)
+                    var cb = pclass(p.kind, opv)
                     var bb = a
                     var found = False
                     for _ in range(3):  # skip instructions this packet cannot belong to (untraced)
@@ -552,29 +580,30 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                             a = bb
                             found = True
                             break
-                        bb += pm.size[bb]
+                        bb += flat(fl.size, f0, bb)
                         while at(fit, f0, bb) & DELAY:
-                            bb += pm.size[bb]
+                            bb += flat(fl.size, f0, bb)
                     if not found and not at(fit, f0, a) & cb:
                         mismatches += 1
                         if an.first_mismatch == "":
-                            an.first_mismatch = "wave " + String(w) + " pc " + hex(a) + " packet class '" + c + "' op " + hex(opv) + " at instruction: " + pm.text[a]
+                            an.first_mismatch = "wave " + String(w) + " pc " + hex(a) + " packet class '" + cname(cb) + "' op " + hex(opv) + " at instruction: " + pm.text[a]
                         lost |= 1 << w  # as AMD's stitcher: the rest of the wave is not this code, walk none of it
                         continue
-                    if pm.text[a].startswith("s_code_end"):  # packet after s_endpgm (late immediate, slot reuse): drop the wave
+                    var am = at(fit, f0, a)
+                    if am & CODE_END:  # packet after s_endpgm (late immediate, slot reuse): drop the wave
                         mismatches += 1
                         pc[w] = -1
                         alive_n -= 1
                         continue
                     if w == dump_w:
-                        print("PKT t=" + String(p.time) + " kind " + String(p.kind) + " op " + hex(opv) + " class " + c + (" ok " if found else " MISS ") + hex(a) + " " + pm.text[a])
+                        print("PKT t=" + String(p.time) + " kind " + String(p.kind) + " op " + hex(opv) + " class " + cname(cb) + (" ok " if found else " MISS ") + hex(a) + " " + pm.text[a])
                     start = a if start < 0 else start
                     var d = p.time - last[w]
                     var ch = d  # charged delta: the wait keeps the cycles it held
-                    if prev[w] >= 0 and is_wait(pm.text[prev[w]]) and d > 1:
+                    if prev[w] >= 0 and at(fit, f0, prev[w]) & WAIT and d > 1:
                         tab.charge(prev[w], d - 1, prev_d[w])  # the wait held the wave; the instruction itself issued in 1
                         ch = 1
-                        var li = tl_last.get(w, -1)
+                        var li = tl_last[w]
                         if li >= 0:
                             an.tl_cyc[li] = an.tl_cyc[li] + (d - 1)
                     tab.add(a, d, ch)
@@ -583,7 +612,7 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     var xa = prev[w] if ch < d else a
                     tab.exposed[tab.i(xa)] += x
                     issued = True
-                    var lane = tl_lane.get(w, -1)
+                    var lane = tl_lane[w]
                     if lane >= 0:
                         an.tl_wave.append(lane)
                         an.tl_pc.append(a)
@@ -592,31 +621,32 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     last[w] = p.time
                     prev[w] = a
                     prev_d[w] = ch
-                    var rop = pm.regop.get(a, 0)
+                    var az = flat(fl.size, f0, a)
+                    var rop = Int(fl.regop.unsafe_ptr()[(a - f0) >> 2]) if am & REGOP else 0
                     var rkey = w << 8 | rop >> 3
                     if rop & 7 == PC_GET or rop & 7 == PC_CALL:
-                        regs[rkey] = a + pm.size[a]
+                        regs[rkey] = a + az
                     elif rop & 7 == PC_ADD and rkey in regs:
                         regs[rkey] = (regs[rkey] + pm.addend[a]) & 0xFFFFFFFF
                     if rop & 7 == PC_CALL:  # hand-written Sp3 kernels (MIOpen's convs) call subroutines
                         var off = pm.word[a] & 0xFFFF
-                        pc[w] = a + pm.size[a] + 4 * (off - 0x10000 if off & 0x8000 else off)
+                        pc[w] = a + az + 4 * (off - 0x10000 if off & 0x8000 else off)
                     elif rop & 7 == PC_SWAP and (w << 8 | pm.addend[a]) in regs:  # a call of a device function
                         pc[w] = regs[w << 8 | pm.addend[a]]
-                        regs[rkey] = a + pm.size[a]  # where its s_setpc_b64 returns
+                        regs[rkey] = a + az  # where its s_setpc_b64 returns
                     elif p.kind == INST and opv == JUMP:  # taken branch: simm16 dwords after the next pc
                         if a not in tab.bmin:  # a wave that ended before this branch was first taken took it 0 times
                             tab.bmin[a] = 0 if ended else -1
                             tab.bmax[a] = 0 if ended else -1
                         bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + 1
                         var off = pm.word[a] & 0xFFFF
-                        pc[w] = a + pm.size[a] + 4 * (off - 0x10000 if off & 0x8000 else off)
+                        pc[w] = a + az + 4 * (off - 0x10000 if off & 0x8000 else off)
                     elif p.kind == INST and opv == 5 and far_target(pm, a) >= 0:  # s_setpc_b64 of a long branch
                         pc[w] = far_target(pm, a)
                     elif rop & 7 == PC_SET and rkey in regs:
                         pc[w] = regs[rkey]
                     else:
-                        pc[w] = a + pm.size[a]
+                        pc[w] = a + az
             elif p.kind == WAVEEND and p.unit() == tu and pc[w] >= 0:
                 an.xtail += g - g_last[w]  # idle after its last traced issue (s_endpgm is never traced)
                 ended += 1

@@ -14,6 +14,26 @@ Shows, per instruction, how many cycles each wave waited before it issued.
 
 Docs: [`docs/api.md`](docs/api.md) (every subcommand, flag and exit code), [`docs/design.md`](docs/design.md) (layout, data flow, memory, what was rejected), [`docs/pytorch.md`](docs/pytorch.md) (whole PyTorch process). `build/wavewait --help` lists every subcommand and flag; Adreno and Mali phones: [`docs/DEVICES.md`](docs/DEVICES.md).
 
+## Capabilities
+
+| Capability | Command | Platform |
+|---|---|---|
+| Capture a kernel trace | `tools/att-capture.sh RUNDIR -- CMD...` | gfx1100 (RDNA3), Linux, ROCm rocprofv3 ATT |
+| Per-instruction stall table and causes | `build/wavewait DIR --causes` | gfx1100, x86-64 Linux |
+| Every dispatch of a run, or one in full | `build/wavewait app RUNDIR` | gfx1100, x86-64 Linux |
+| Stalls by instruction class and source line | `build/wavewait DIR --by-class` | gfx1100, x86-64 Linux |
+| Fix hints and exposed (unhidden) cycles | `build/wavewait DIR --hints` | gfx1100, x86-64 Linux |
+| Energy view (J/MH, mJ per token) | `build/wavewait DIR --exposed --watts W` | gfx1100, x86-64 Linux |
+| Whole-process kernel ranking | `build/wavewait rank RUNDIR` | gfx1100 rocprofv3 kernel trace, Linux |
+| Occupancy of a code object | `build/wavewait occ CODEOBJ` | gfx1100 code objects |
+| Diff two captures | `build/wavewait diff A B` | gfx1100, x86-64 Linux |
+| Budget gate for CI | `build/wavewait budget FILE DIR` | gfx1100, x86-64 Linux |
+| JSON output for scripts and agents | `build/wavewait DIR --json` | gfx1100, x86-64 Linux |
+| HTML timeline and GUI window | `build/wavewait DIR --html OUT` | gfx1100, x86-64 Linux; `--gui` needs mojo-imkit |
+| Phone GPU causes, diff and budget | `scripts/ww-phone DEV OUT K.cl` | Android arm64 over adb, no root; Adreno 6xx (oneplus), Mali (samsung) |
+
+Detail: [Subcommands and outputs](#subcommands-and-outputs), [Phone GPUs](#phone-gpus-adreno), [`docs/api.md`](docs/api.md).
+
 ## Use: rocprofv3 ATT
 
 ROCm's thread trace writes raw RDNA3 SQTT for any HIP program as it is (no ELF swap, any grid,

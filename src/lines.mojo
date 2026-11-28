@@ -2,6 +2,7 @@
 # pc-sorted table and binary searched per row. A capture without a code object has no positions.
 from std.collections import Dict, List
 from std import subprocess
+from row import Analysis, pad
 
 
 struct LineMap(Movable):
@@ -70,3 +71,55 @@ def parse_dwarf(text: String) raises -> LineMap:
 def load_dwarf(codeobj: String) raises -> LineMap:
     """The line table of a code object, read with llvm-dwarfdump."""
     return parse_dwarf(subprocess.run("llvm-dwarfdump --debug-line " + codeobj))
+
+
+struct LineCost(Copyable):
+    var file: String  # "" and line 0: the rows without debug info
+    var line: Int
+    var cycles: Int  # charged cycles of every row on this source line
+    var n: Int
+    var text: String  # the instructions, " | " apart
+
+    def __init__(out self, file: String, line: Int):
+        self.file = file
+        self.line = line
+        self.cycles = 0
+        self.n = 0
+        self.text = ""
+
+    def key(self) -> String:
+        return self.file + ":" + String(self.line) if self.line > 0 else "(no debug info)"
+
+
+def line_costs(ref an: Analysis) raises -> List[LineCost]:
+    """The charged cycles rolled up per source line, biggest first (the stable order of the first sighting breaks ties)."""
+    var out = List[LineCost]()
+    var at = Dict[String, Int]()
+    for r in an.rows:
+        var lc = LineCost(r.file if r.line > 0 else "", r.line if r.line > 0 else 0)
+        var key = lc.key()
+        if key not in at:
+            at[key] = len(out)
+            out.append(lc^)
+        ref c = out[at[key]]
+        c.cycles += r.csum
+        c.n += 1
+        c.text += (" | " if c.text != "" else "") + r.text
+    for i in range(1, len(out)):
+        var j = i
+        while j > 0 and out[j].cycles > out[j - 1].cycles:
+            out.swap_elements(j, j - 1)
+            j -= 1
+    return out^
+
+
+def print_by_line(ref an: Analysis) raises:
+    """The costs rolled up per source line, biggest first (the DWARF positions of the capture)."""
+    var cs = line_costs(an)
+    print("   cycles   n  " + pad("source line", 34) + " instructions")
+    var total = 0
+    for c in cs:
+        total += c.cycles
+        print(pad(String(c.cycles), 8) + " " + pad(String(c.n), 3) + " " + pad(c.key(), 34) + " " + c.text)
+    print("")
+    print(String(total), "cycles over", String(len(cs)), "source lines (the table total is", String(an.grand), ")")

@@ -127,6 +127,12 @@ def code_json(path: String) raises -> Tuple[String, Int, Int]:
 
 def dispatches(rundir: String) raises -> List[Dispatch]:
     """The dispatches of a rocprofv3 --att run dir: the raw SQTT files and the code object of each."""
+    if not isdir(rundir):
+        print("FAIL input: " + rundir + " is not a directory (the run dir of a rocprofv3 --att run)")
+        exit(1)
+    if not exists("/usr/bin/llvm-objdump"):
+        print("FAIL input: /usr/bin/llvm-objdump is missing (the system LLVM builds the code map of a dispatch)")
+        exit(1)
     var atts = Dict[String, String]()  # the "agent_index" key -> the raw SQTT files
     var dirs = Dict[String, String]()  # the key -> the dispatch directory
     var objs = Dict[Int, String]()  # the code object id -> its file
@@ -353,28 +359,86 @@ def refuse(ref an: Analysis, args: List[String]):
         exit(3)
 
 
-def app_main(args: List[String]) raises:
-    """One summary row per dispatch of a rocprofv3 --att run dir (wavewait app RUNDIR)."""
-    if len(args) < 3:
-        print("usage: wavewait app RUNDIR")
-        exit(1)
-    var rundir = args[2]
+struct AppRow(Copyable):
+    var name: String
+    var cycles: Int
+    var waves: Int
+    var cause: String
+    var open: Int
+    var mism: Int
+    var dispatch: Int
+
+    def __init__(out self):
+        self.name = ""
+        self.cycles = 0
+        self.waves = 0
+        self.cause = ""
+        self.open = 0
+        self.mism = 0
+        self.dispatch = 0
+
+
+def app_list(rundir: String) raises -> List[AppRow]:
+    """One row per dispatch of a rocprofv3 --att run dir (wavewait app RUNDIR), in dispatch order."""
     var ds = dispatches(rundir)
     if not len(ds):
         print("FAIL app: no dispatch in", rundir)
         exit(1)
-    print(lpad("kernel", 32) + pad("cycles", 9) + pad("waves", 7) + "  top cause" + "        open  mism  dispatch")
-    var total = 0
-    var bad = 0
+    var rows = List[AppRow]()
     for d in ds:
         var an = analyze_dispatch(d, d.atts)
-        total += an.grand
-        bad += 1 if an.mismatches else 0
-        var name = an.dir if an.dir != "" else "?"
-        var tc = top_cause(an)
-        print(lpad(name, 32) + pad(String(an.grand), 9) + pad(String(an.waves), 7) + "  " + tc + " " * max(1, 16 - tc.byte_length()) + pad(String(an.open_waves), 4) + pad(String(an.mismatches), 6) + "  " + String(dispatch_n(d.key)))
+        var r = AppRow()
+        r.name = an.dir if an.dir != "" else "?"
+        r.cycles = an.grand
+        r.waves = an.waves
+        r.cause = top_cause(an)
+        r.open = an.open_waves
+        r.mism = an.mismatches
+        r.dispatch = dispatch_n(d.key)
+        rows.append(r^)
+    return rows^
+
+
+def app_order(ref rows: List[AppRow], top: Int) -> List[Int]:
+    """The rows to show: dispatch order, or with --top N the N costliest by cycles (0 = all, still by cycles)."""
+    var order = List[Int]()
+    for i in range(len(rows)):
+        order.append(i)
+    if top < 0:
+        return order^
+    for i in range(1, len(order)):
+        var j = i
+        while j > 0 and rows[order[j]].cycles > rows[order[j - 1]].cycles:
+            order.swap_elements(j, j - 1)
+            j -= 1
+    if top > 0 and top < len(order):
+        var cut = List[Int]()
+        for i in range(top):
+            cut.append(order[i])
+        return cut^
+    return order^
+
+
+def app_empty(ref rows: List[AppRow]) -> Int:
+    """The dispatches with no wave on the traced CU."""
+    var k = 0
+    for r in rows:
+        k += 1 if r.waves == 0 else 0
+    return k
+
+
+def print_app(ref rows: List[AppRow], ref order: List[Int]):
+    print(lpad("kernel", 32) + pad("cycles", 9) + pad("waves", 7) + "  top cause" + "        open  mism  dispatch")
+    var total = 0
+    for r in rows:
+        total += r.cycles
+    for i in order:
+        ref r = rows[i]
+        print(lpad(r.name, 32) + pad(String(r.cycles), 9) + pad(String(r.waves), 7) + "  " + r.cause + " " * max(1, 16 - r.cause.byte_length()) + pad(String(r.open), 4) + pad(String(r.mism), 6) + "  " + String(r.dispatch))
     print("")
-    print(String(len(ds)), "dispatches,", String(total), "cycles")
-    if bad and "--allow-mism" not in args:
-        print("FAIL walk:", bad, "dispatches with mism > 0: their rows are not trusted (--allow-mism accepts them)")
-        exit(3)
+    print(String(len(rows)), "dispatches,", String(total), "cycles")
+    var k = app_empty(rows)
+    if k:
+        print(String(k) + " of " + String(len(rows)) + " dispatches had no wave on the traced CU: the grid did not reach it (launch 192 or more workgroups)")
+    if len(order) < len(rows):
+        print("(" + String(len(order)) + " of " + String(len(rows)) + " dispatches, by cycles; --top 0 prints all)")

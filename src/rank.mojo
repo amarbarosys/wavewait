@@ -3,9 +3,10 @@
 # the kernels that miss the traced CU, and the iteration to give --kernel-iteration-range for a warm capture.
 # --stages FILE (tools/comfy_stages.py) keeps the job's dispatches and adds one row per node: wall, GPU busy, idle, top kernel.
 from std.collections import Dict, List
-from std.os import listdir
+from std.os import getenv, listdir
 from std.os.path import isdir
 from std.sys import exit
+from std.ffi import external_call
 from row import fmt1, pad
 
 
@@ -102,32 +103,46 @@ def add_busy(mut stages: List[Stage], lo: Int, hi: Int):
             stages[i].busy += b - a
 
 
-def rank_main(args: List[String]) raises:
-    """wavewait rank RUNDIR [--top N] [--stages FILE]: kernels by summed time, costliest first, and the GPU's idle share."""
-    if len(args) < 3:
-        print("usage: wavewait rank RUNDIR [--top N] [--stages FILE]")
-        exit(1)
-    var top = 20
-    var stages = List[Stage]()
-    for i in range(3, len(args) - 1):
-        if args[i] == "--top":
-            top = atol(args[i + 1])
-        elif args[i] == "--stages":
-            stages = read_stages(args[i + 1])
-            if not stages:
-                print("FAIL rank: no stages in " + String(args[i + 1]))
-                exit(1)
-    var job_start = stages[0].start if stages else 0
-    var job_end = stages[len(stages) - 1].end if stages else (1 << 62)
-    var files = trace_files(String(args[2]))
+struct RankReport(Movable):
+    var kernels: List[Kernel]
+    var order: List[Int]  # kernel indexes, costliest first
+    var stages: List[Stage]
+    var total: Int  # ns in kernels
+    var rows: Int  # dispatches
+    var first: Int
+    var last: Int
+    var busy: Int  # ns with at least one kernel running
+    var a: Int  # the window the idle share is over: the job, or the first start to the last end
+    var b: Int
+
+    def __init__(out self):
+        self.kernels = List[Kernel]()
+        self.order = List[Int]()
+        self.stages = List[Stage]()
+        self.total = 0
+        self.rows = 0
+        self.first = -1
+        self.last = 0
+        self.busy = 0
+        self.a = 0
+        self.b = 0
+
+
+def rank_report(rundir: String, stages_path: String) raises -> RankReport:
+    """The kernels of a run dir by summed time, costliest first, the GPU's busy time, and the stages of a stage file."""
+    var rep = RankReport()
+    if stages_path != "":
+        rep.stages = read_stages(stages_path)
+        if not rep.stages:
+            print("FAIL rank: no stages in " + stages_path)
+            exit(1)
+    var job_start = rep.stages[0].start if rep.stages else 0
+    var job_end = rep.stages[len(rep.stages) - 1].end if rep.stages else (1 << 62)
+    var files = trace_files(rundir)
     if not files:
-        print("FAIL rank: no *_kernel_trace.csv under " + String(args[2]) + " (capture with --kernel-trace --output-format csv)")
+        print("FAIL rank: no *_kernel_trace.csv under " + rundir + " (capture with --kernel-trace --output-format csv)")
         exit(1)
-    var kernels = List[Kernel]()
     var at = Dict[String, Int]()
-    var first = -1
-    var last = 0
-    var rows = 0
     var edges = List[Int]()  # time << 1 | is_end, sorted below: the sweep that counts each overlap once
     for path in files:
         var lines = open(path, "r").read().split("\n")
@@ -151,39 +166,36 @@ def rank_main(args: List[String]) raises:
             if start < job_start or start >= job_end:
                 continue
             if f[c_name] not in at:
-                at[f[c_name]] = len(kernels)
-                kernels.append(Kernel(f[c_name]))
-            ref k = kernels[at[f[c_name]]]
+                at[f[c_name]] = len(rep.kernels)
+                rep.kernels.append(Kernel(f[c_name]))
+            ref k = rep.kernels[at[f[c_name]]]
             k.ns += end - start
             k.n += 1
-            first = start if first < 0 else min(first, start)
-            last = max(last, end)
-            rows += 1
+            rep.first = start if rep.first < 0 else min(rep.first, start)
+            rep.last = max(rep.last, end)
+            rep.rows += 1
             edges.append(start << 1)
             edges.append(end << 1 | 1)
-            if stages:  # binary search: a job has about 60 nodes and a million dispatches
+            if rep.stages:  # binary search: a job has about 60 nodes and a million dispatches
                 var lo = 0
-                var hi = len(stages)
+                var hi = len(rep.stages)
                 while hi - lo > 1:
                     var m = (lo + hi) // 2
-                    if stages[m].start <= start:
+                    if rep.stages[m].start <= start:
                         lo = m
                     else:
                         hi = m
                 var ki = at[f[c_name]]
-                stages[lo].ns[ki] = stages[lo].ns.get(ki, 0) + end - start
-    var order = List[Int]()
-    var total = 0
-    for i in range(len(kernels)):
-        order.append(i)
-        total += kernels[i].ns
-    for i in range(1, len(order)):  # hundreds of kernels at most
+                rep.stages[lo].ns[ki] = rep.stages[lo].ns.get(ki, 0) + end - start
+    for i in range(len(rep.kernels)):
+        rep.order.append(i)
+        rep.total += rep.kernels[i].ns
+    for i in range(1, len(rep.order)):  # hundreds of kernels at most
         var j = i
-        while j > 0 and kernels[order[j]].ns > kernels[order[j - 1]].ns:
-            order.swap_elements(j, j - 1)
+        while j > 0 and rep.kernels[rep.order[j]].ns > rep.kernels[rep.order[j - 1]].ns:
+            rep.order.swap_elements(j, j - 1)
             j -= 1
     sort(edges)
-    var busy = 0
     var depth = 0
     var since = 0
     for e in edges:
@@ -191,29 +203,66 @@ def rank_main(args: List[String]) raises:
         if e & 1:
             depth -= 1
             if depth == 0:
-                busy += t - since
-                add_busy(stages, since, t)
+                rep.busy += t - since
+                add_busy(rep.stages, since, t)
         else:
             if depth == 0:
                 since = t
             depth += 1
+    rep.a = job_start if rep.stages else rep.first
+    rep.b = job_end if rep.stages else rep.last
+    return rep^
+
+
+def term_cols() -> Int:
+    """The width of the terminal on stdout, else $COLUMNS, else 120 (a pipe or a file)."""
+    var ws = List[UInt16]()
+    for _ in range(4):
+        ws.append(0)
+    if external_call["ioctl", Int32](Int32(1), Int(0x5413), Int(ws.unsafe_ptr())) == 0 and Int(ws[1]) > 0:  # TIOCGWINSZ: rows, cols
+        return Int(ws[1])
+    var c = getenv("COLUMNS", "")
+    if c.byte_length() > 0:
+        try:
+            return atol(c)
+        except:
+            pass
+    return 120
+
+
+def cut_name(name: String, width: Int) -> String:
+    """The name cut to `width` bytes with an ellipsis in the middle (the head and the tail both tell kernels apart)."""
+    var w = max(width, 12)
+    if name.byte_length() <= w:
+        return name
+    var left = (w - 3 + 1) // 2
+    var right = (w - 3) // 2
+    return String(name[byte=0:left]) + "..." + String(name[byte=name.byte_length() - right :])
+
+
+def print_rank(ref rep: RankReport, top: Int, wide: Bool):
+    var cols = term_cols()
     print(pad("share", 7) + pad("ms", 11) + pad("n", 9) + pad("avg us", 10) + pad("mid", 9) + "  kernel")
-    for r in range(min(top, len(order)) if top > 0 else len(order)):
-        ref k = kernels[order[r]]
-        print(pad(fmt1(k.ns * 100, total) + "%", 7) + pad(fmt1(k.ns, 1000000), 11) + pad(String(k.n), 9) + pad(fmt1(k.ns, 1000 * k.n), 10) + pad(String((k.n + 1) // 2), 9) + "  " + k.name)
-    var a = job_start if stages else first
-    var b = job_end if stages else last
-    print(String(rows) + " dispatches, " + String(len(kernels)) + " kernels, " + fmt1(total, 1000000) + " ms in kernels of " + fmt1(last - first, 1000000) + " ms span")
-    print("busy " + fmt1(busy, 1000000) + " ms of " + fmt1(b - a, 1000000) + " ms, idle " + fmt1((b - a - busy) * 100, max(b - a, 1)) + "%")
-    if stages:
+    for r in range(min(top, len(rep.order)) if top > 0 else len(rep.order)):
+        ref k = rep.kernels[rep.order[r]]
+        print(pad(fmt1(k.ns * 100, rep.total) + "%", 7) + pad(fmt1(k.ns, 1000000), 11) + pad(String(k.n), 9) + pad(fmt1(k.ns, 1000 * k.n), 10) + pad(String((k.n + 1) // 2), 9) + "  " + (k.name if wide else cut_name(k.name, cols - 50)))
+    print(String(rep.rows) + " dispatches, " + String(len(rep.kernels)) + " kernels, " + fmt1(rep.total, 1000000) + " ms in kernels of " + fmt1(rep.last - rep.first, 1000000) + " ms span")
+    print("busy " + fmt1(rep.busy, 1000000) + " ms of " + fmt1(rep.b - rep.a, 1000000) + " ms, idle " + fmt1((rep.b - rep.a - rep.busy) * 100, max(rep.b - rep.a, 1)) + "%")
+    if rep.stages:
         print(pad("wall s", 8) + pad("busy s", 8) + pad("idle", 7) + "  stage, its top kernel")
-        for i in range(len(stages)):
-            ref st = stages[i]
+        for i in range(len(rep.stages)):
+            ref st = rep.stages[i]
             var wall = max(st.end - st.start, 1)
-            var best = -1
-            var best_ns = 0
-            for ke in st.ns.items():
-                if ke.value > best_ns:
-                    best = ke.key
-                    best_ns = ke.value
-            print(pad(fmt1(wall, 1000000000), 8) + pad(fmt1(st.busy, 1000000000), 8) + pad(fmt1((wall - st.busy) * 100, wall) + "%", 7) + "  " + st.label + ("  " + kernels[best].name if best >= 0 else ""))
+            var best = stage_top(st)
+            print(pad(fmt1(wall, 1000000000), 8) + pad(fmt1(st.busy, 1000000000), 8) + pad(fmt1((wall - st.busy) * 100, wall) + "%", 7) + "  " + st.label + ("  " + (rep.kernels[best].name if wide else cut_name(rep.kernels[best].name, cols - 25 - st.label.byte_length())) if best >= 0 else ""))
+
+
+def stage_top(ref st: Stage) -> Int:
+    """The kernel index that ran longest in the stage, -1 when none ran."""
+    var best = -1
+    var best_ns = 0
+    for ke in st.ns.items():
+        if ke.value > best_ns:
+            best = ke.key
+            best_ns = ke.value
+    return best

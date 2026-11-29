@@ -1,0 +1,10 @@
+wavewait phone fixtures/oneplus-alu  kernel window 4237 us, 4033513 busy cycles
+cause    share  cycles/us
+alu         64%      1595
+efu          0%         0
+mem          1%        39
+fetch       14%       370
+dep          5%       127
+branch       5%       130
+idle         9%       226
+top cause: alu -> ALU bound: cut instructions per element (vectorize to float4, hoist invariants, half precision where exact enough)

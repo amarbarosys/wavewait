@@ -6,19 +6,20 @@
 # table (default), --causes, --json, --by-line, --html, diff, app, budget.
 from std.collections import Dict, List
 from std.os import stat
-from std.os.path import exists
+from std.os.path import exists, isdir
 from std.sys import argv, exit
 from row import XL, Analysis, Row, fmt1, fmt1x10, jstr, lpad, pad, pcs_of, sgn10, tenths, xcyc
 from trace import TL_CAP, analyze, occupancy
-from app import refuse, app_main, app_one, app_pick
+from app import AppRow, app_empty, app_list, app_one, app_order, app_pick, print_app, refuse
 from diff import diff_json, diff_rows
-from rank import rank_main
+from rank import print_rank, rank_report
 from phone import phone_main
 from hints import print_hints
 from classes import json_classes, print_classes
 from html import write_html
 from loops import print_loops
-from lines import LineMap, load_dwarf
+from lines import LineMap, load_dwarf, print_by_line
+from json import RuleResult, app_json, budget_json, exposed_order, occ_json, rank_json, table_json
 from std.ffi import external_call
 
 
@@ -92,14 +93,10 @@ def print_table(ref an: Analysis, top: Int, causes: Bool, cut: Bool = False) rai
 def print_exposed(ref an: Analysis, top: Int) raises:
     """The rows by exposed cycles: what each instruction cost the SIMD once the cycles another wave issued in are
     hidden and a wait several waves sat in together is counted once. top 0 prints all."""
-    var keys = List[Int]()  # exposed * 2^22 + row index, sorted once
-    for i in range(len(an.rows)):
-        keys.append(an.rows[i].xsum * 4194304 + i)
-    sort(keys)
-    var n = len(keys) if top <= 0 else min(top, len(keys))
+    var order = exposed_order(an, top)
     print("    pc  charged  exposed  overlap  n  cause         instruction")
-    for j in range(len(keys) - 1, len(keys) - 1 - n, -1):
-        ref r = an.rows[keys[j] % 4194304]
+    for j in order:
+        ref r = an.rows[j]
         var x = xcyc(r.xsum)
         print(pad(hex(r.pc), 6) + " " + pad(String(r.csum), 8) + " " + pad(String(x), 8) + " " + pad(String((r.csum - x) * 100 // max(r.csum, 1)), 6) + "% " + pad(String(r.waves), 3) + "  " + lpad(r.cause, 14) + r.text)
     var occ = "occupancy: mean " + fmt1(an.occ, max(an.span, 1)) + ", max " + String(an.occ_max) + " waves on the traced SIMD"
@@ -134,63 +131,6 @@ def cost_of(ref an: Analysis, pc: Int, causes: Bool) -> Int:
     return r.csum if causes else r.sum
 
 
-def print_by_line(ref an: Analysis) raises:
-    """The costs rolled up per source line, biggest first (the DWARF positions of the capture)."""
-    var cyc = Dict[String, Int]()
-    var cnt = Dict[String, Int]()
-    var txt = Dict[String, String]()
-    for r in an.rows:
-        var key = r.file + ":" + String(r.line) if r.line > 0 else "(no debug info)"
-        cyc[key] = cyc.get(key, 0) + r.csum
-        cnt[key] = cnt.get(key, 0) + 1
-        var t = txt.get(key, "")
-        txt[key] = t + (" | " if t != "" else "") + r.text
-    var keys = List[String]()
-    for k in cyc.keys():
-        keys.append(k)
-    for i in range(1, len(keys)):  # largest first
-        var j = i
-        while j > 0 and cyc[keys[j]] > cyc[keys[j - 1]]:
-            keys.swap_elements(j, j - 1)
-            j -= 1
-    print("   cycles   n  " + pad("source line", 34) + " instructions")
-    var total = 0
-    for k in keys:
-        total += cyc[k]
-        print(pad(String(cyc[k]), 8) + " " + pad(String(cnt[k]), 3) + " " + pad(k, 34) + " " + txt[k])
-    print("")
-    print(String(total), "cycles over", String(len(keys)), "source lines (the table total is", String(an.grand), ")")
-
-def print_json(ref an: Analysis) raises:
-    """The rows as JSON: one object per row (pc order) plus the totals, stable key order."""
-    var by_pc = pcs_of(an)
-    print("{")
-    print("  \"dir\": " + jstr(an.dir) + ",")
-    print("  \"waves\": " + String(an.waves) + ",")
-    print("  \"grand\": " + String(an.grand) + ",")
-    print("  \"exposed\": " + String(xcyc(an.xgrand)) + ", \"idle\": " + String(an.idle) + ", \"tail\": " + String(xcyc(an.xtail)) + ", \"span\": " + String(an.span) + ",")
-    print("  \"rows\": [")
-    for i in range(len(by_pc)):
-        var r = an.rows[an.idx[by_pc[i]]]
-        var c = "," if i < len(by_pc) - 1 else ""
-        print("    {\"pc\": " + String(r.pc) + ", \"text\": " + jstr(r.text) + ", \"waves\": " + String(r.waves) + ", \"avg\": " + fmt1x10(tenths(r.sum, r.waves)) + ", \"sum\": " + String(r.sum) + ", \"max\": " + String(r.mx) + ", \"cavg\": " + fmt1x10(tenths(r.csum, r.waves)) + ", \"csum\": " + String(r.csum) + ", \"cmax\": " + String(r.cmx) + ", \"cause\": " + jstr(r.cause) + ", \"file\": " + jstr(r.file) + ", \"line\": " + String(r.line) + ", \"exposed\": " + String(xcyc(r.xsum)) + "}" + c)
-    print("  ],")
-    print("  \"causes\": {")
-    var keys = List[String]()
-    for k in an.by_cause.keys():
-        keys.append(k)
-    for i in range(1, len(keys)):  # largest first
-        var j = i
-        while j > 0 and an.by_cause[keys[j]] > an.by_cause[keys[j - 1]]:
-            keys.swap_elements(j, j - 1)
-            j -= 1
-    for i in range(len(keys)):
-        var c = "," if i < len(keys) - 1 else ""
-        print("    " + jstr(keys[i]) + ": " + String(an.by_cause[keys[i]]) + c)
-    print("  },")
-    print(json_classes(an))
-    print("}")
-
 def diff_main(args: List[String]) raises:
     """The aligned diff of two captures (wavewait diff A B). A and B are capture dirs, or rocprofv3 ATT run dirs when
     --kernel PREFIX / --dispatch N picks one dispatch on each side (the same selector for both). --top N shows the N rows
@@ -208,6 +148,8 @@ def diff_main(args: List[String]) raises:
         a = app_pick(args[2], n, kernel, 0, False)
         b = app_pick(args[3], n, kernel, 0, False)
     else:
+        check_capture(args[2])
+        check_capture(args[3])
         a = analyze(args[2], 0)
         b = analyze(args[3], 0)
     refuse(a, args)
@@ -220,19 +162,23 @@ def diff_main(args: List[String]) raises:
 
 def budget_main(args: List[String]) raises:
     """Budget gate (wavewait budget FILE DIR): exit 1 on any rule the capture breaks. FILE lines: `cycles N` (max total), `exposed N`
-    or `cause NAME PCT` (max share of one cause, NAME may hold spaces); `#` starts a comment."""
-    if len(args) < 4:
-        print("usage: wavewait budget FILE DIR")
-        exit(1)
+    or `cause NAME PCT` (max share of one cause, NAME may hold spaces); `#` starts a comment. --json prints every rule and the verdict."""
+    if not exists(args[2]):
+        die("FAIL input: no budget file " + args[2])
+    check_capture(args[3])
     var an = analyze(args[3], 0)
     refuse(an, args)
-    var broken = 0
+    var rules = List[RuleResult]()
     for raw in open(args[2], "r").read().split("\n"):
         var line = String(raw.split("#")[0].strip())
         if line == "":
             continue
         var f = line.split()
-        var limit = atol(String(f[len(f) - 1]))
+        var limit = 0
+        try:
+            limit = atol(String(f[len(f) - 1]))
+        except:
+            raise Error("budget: no number at the end of rule " + line)
         var have = an.grand
         var rule = String(f[0])
         if rule == "cause":
@@ -242,12 +188,36 @@ def budget_main(args: List[String]) raises:
             have = xcyc(an.xgrand)
         elif rule != "cycles":
             raise Error("budget: unknown rule " + line)
-        if have > limit:
-            print("OVER " + line + " (have " + String(have) + ")")
-            broken += 1
+        rules.append(RuleResult(line, limit, have))
+    var broken = 0
+    for r in rules:
+        broken += 1 if r.over else 0
+    if flag(args, "--json"):
+        print(budget_json(args[2], args[3], rules))
+    else:
+        for r in rules:
+            if r.over:
+                print("OVER " + r.rule + " (have " + String(r.have) + ")")
     if broken:
         exit(1)
-    print("ok budget: " + String(an.grand) + " cycles within " + args[2])
+    if not flag(args, "--json"):
+        print("ok budget: " + String(an.grand) + " cycles within " + args[2])
+
+
+def die(msg: String):
+    """A FAIL line and exit 1: the one way a command line or an input error ends."""
+    print(msg)
+    exit(1)
+
+
+def check_capture(dir: String):
+    """A capture dir holds blob_N.bin and pcmap.tsv; anything else is named before the walk starts."""
+    if not isdir(dir):
+        die("FAIL input: " + dir + " is not a directory (a capture dir from tools/from-att.sh, or use: wavewait app RUNDIR)")
+    if not exists(dir + "/pcmap.tsv"):
+        die("FAIL input: no pcmap.tsv in " + dir + " (make it with tools/from-att.sh, or use: wavewait app RUNDIR)")
+    if not exists(dir + "/blob_0.bin"):
+        die("FAIL input: no blob_0.bin in " + dir + " (make it with tools/from-att.sh)")
 
 
 def flag(args: List[String], name: String) -> Bool:
@@ -265,62 +235,261 @@ def opt(args: List[String], name: String, dflt: String) -> String:
 
 
 comptime USAGE = """usage: wavewait [table] DIR [--top N] [--causes] [--by-class [--watts W --tok-s T]] [--by-line] [--hints] [--exposed [--watts W [--mhs M]]]
-                         [--loops] [--json] [--html OUT] [--gui] [--kernel PREFIX] [--allow-mism]
-       wavewait app RUNDIR [--dispatch N | --kernel NAME] [table flags]   every dispatch of a rocprofv3 ATT run, or one in full
-       wavewait diff A B [--kernel PREFIX | --dispatch N] [--top N] [--by-class] [--json]
-       wavewait budget FILE DIR       FILE rules: cycles N, exposed N, cause NAME PCT; exit 1 names each broken rule
-       wavewait rank RUNDIR [--top N] every kernel of a rocprofv3 --kernel-trace csv run
-       wavewait occ CODEOBJ           waves per SIMD each kernel allows
-       wavewait phone OUT | phone-diff OLD NEW | phone-budget OUT FILE   phone GPU captures from scripts/ww-phone
+                         [--loops] [--json] [--html OUT] [--gui] [--allow-mism]
+       wavewait app RUNDIR [--top N] [--json]   one row per dispatch of a rocprofv3 ATT run
+       wavewait app RUNDIR (--dispatch N | --kernel NAME) [table flags]   one dispatch in full
+       wavewait diff A B [--kernel PREFIX | --dispatch N] [--top N] [--by-class] [--json] [--allow-mism]
+       wavewait budget FILE DIR [--json]   FILE rules: cycles N, exposed N, cause NAME PCT; exit 1 names each broken rule
+       wavewait rank RUNDIR [--top N] [--stages FILE] [--wide] [--json]   every kernel of a rocprofv3 --kernel-trace csv run
+       wavewait occ CODEOBJ [--json]  waves per SIMD each kernel allows
+       wavewait phone OUT | phone-diff OLD NEW | phone-budget OUT FILE   [--json]   phone GPU captures from scripts/ww-phone
        wavewait sim                   blocked (docs/W7-blocked.md)
-DIR is a capture dir from tools/from-att.sh; README.md and docs/api.md have the full table."""
+DIR is a capture dir from tools/from-att.sh; README.md and docs/api.md have the full table.
+A failure is one FAIL line and exit 1 (3: the walk lost alignment, 2: sim)."""
+
+comptime SUBS = " app diff budget rank occ phone phone-diff phone-budget sim table "
 
 
-def main() raises:
-    var args = List[String]()
+def usage_of(kind: String) -> String:
+    """The one usage line of a subcommand, printed after a FAIL args line."""
+    if kind == "app":
+        return "usage: wavewait app RUNDIR [--top N] [--json]  |  wavewait app RUNDIR (--dispatch N | --kernel NAME) [table flags]"
+    if kind == "diff":
+        return "usage: wavewait diff A B [--kernel PREFIX | --dispatch N] [--top N] [--by-class] [--json] [--allow-mism]"
+    if kind == "budget":
+        return "usage: wavewait budget FILE DIR [--json] [--allow-mism]"
+    if kind == "rank":
+        return "usage: wavewait rank RUNDIR [--top N] [--stages FILE] [--wide] [--json]"
+    if kind == "occ":
+        return "usage: wavewait occ CODEOBJ [--json]"
+    if kind == "phone":
+        return "usage: wavewait phone OUT [--json]"
+    if kind == "phone-diff":
+        return "usage: wavewait phone-diff OLD NEW [--json]"
+    if kind == "phone-budget":
+        return "usage: wavewait phone-budget OUT FILE [--json]"
+    if kind == "sim":
+        return "usage: wavewait sim"
+    return "usage: wavewait [table] DIR [--top N] [--causes] [--by-class] [--by-line] [--hints] [--exposed] [--loops] [--json] [--html OUT] [--allow-mism]  (wavewait --help lists every flag)"
+
+
+struct Spec(Copyable):
+    var need: Int  # positional arguments
+    var names: String  # their names, space apart
+    var vals: String  # flags that take a value
+    var ints: String  # the value flags that want a whole number
+    var nums: String  # the value flags that want a number
+    var bools: String
+
+    def __init__(out self, need: Int, names: String, vals: String, ints: String, nums: String, bools: String):
+        self.need = need
+        self.names = names
+        self.vals = vals
+        self.ints = ints
+        self.nums = nums
+        self.bools = bools
+
+
+comptime TABLE_VALS = " --top --html --watts --mhs --tok-s "
+comptime TABLE_BOOLS = " --causes --by-class --by-line --hints --exposed --loops --json --gui --allow-mism "
+
+
+def spec_of(kind: String, select: Bool) -> Spec:
+    if kind == "table":
+        return Spec(1, "DIR", TABLE_VALS, " --top ", " --watts --mhs --tok-s ", TABLE_BOOLS)
+    if kind == "app" and select:
+        return Spec(1, "RUNDIR", String(TABLE_VALS) + "--dispatch --kernel ", " --top --dispatch ", " --watts --mhs --tok-s ", TABLE_BOOLS)
+    if kind == "app":
+        return Spec(1, "RUNDIR", " --top ", " --top ", "  ", " --json --allow-mism ")
+    if kind == "diff":
+        return Spec(2, "A B", " --kernel --dispatch --top ", " --dispatch --top ", "  ", " --by-class --json --allow-mism ")
+    if kind == "budget":
+        return Spec(2, "FILE DIR", "  ", "  ", "  ", " --json --allow-mism ")
+    if kind == "rank":
+        return Spec(1, "RUNDIR", " --top --stages ", " --top ", "  ", " --wide --json ")
+    if kind == "occ":
+        return Spec(1, "CODEOBJ", "  ", "  ", "  ", " --json ")
+    if kind == "phone":
+        return Spec(1, "OUT", "  ", "  ", "  ", " --json ")
+    if kind == "phone-diff":
+        return Spec(2, "OLD NEW", "  ", "  ", "  ", " --json ")
+    if kind == "phone-budget":
+        return Spec(2, "OUT FILE", "  ", "  ", "  ", " --json ")
+    return Spec(0, "", "  ", "  ", "  ", "  ")
+
+
+def listed(words: String, w: String) -> Bool:
+    return words.find(" " + w + " ") >= 0
+
+
+def is_number(s: String, dot: Bool) -> Bool:
+    """Digits only, or with `dot` one decimal point inside them."""
+    var digits = 0
+    var dots = 0
+    for c in s.as_bytes():
+        if Int(c) >= 48 and Int(c) <= 57:
+            digits += 1
+        elif dot and Int(c) == 46 and dots == 0:
+            dots += 1
+        else:
+            return False
+    return digits > 0
+
+
+def bad_args(msg: String, kind: String):
+    die("FAIL args: " + msg + "\n" + usage_of(kind))
+
+
+def parse_args(args: List[String]) -> List[String]:
+    """The one argument parser: a table of the flags each command knows, with or without a value. Anything else is
+    `FAIL args: ...` and the usage line, exit 1. Returns [program, command, positionals..., flags...] so the commands
+    read their arguments by position whatever the order on the command line was; a capture dir alone is `table DIR`."""
+    var first = String(args[1])
+    var sub = listed(String(SUBS), first)
+    var kind = first if sub else String("table")
+    var select = kind == "app" and (flag(args, "--dispatch") or flag(args, "--kernel"))
+    var sp = spec_of(kind, select)
+    var pos = List[String]()
+    var opts = List[String]()
+    var outs = List[String]()
+    var i = 2 if sub else 1
+    while i < len(args):
+        var a = String(args[i])
+        if a.startswith("-") and a.byte_length() > 1:
+            if listed(sp.vals, a):
+                if i + 1 >= len(args) or String(args[i + 1]).startswith("--"):
+                    bad_args(a + " needs a value", kind)
+                var v = String(args[i + 1])
+                if listed(sp.ints, a) and not is_number(v, False):
+                    bad_args(a + " wants a whole number, got '" + v + "'", kind)
+                if listed(sp.nums, a) and not is_number(v, True):
+                    bad_args(a + " wants a number, got '" + v + "'", kind)
+                opts.append(a)
+                opts.append(v)
+                if a == "--html":
+                    outs.append(a)
+                i += 2
+                continue
+            if not listed(sp.bools, a):
+                bad_args("unknown flag " + a, kind)
+            opts.append(a)
+            if a == "--exposed" or a == "--loops" or a == "--hints" or a == "--by-class" or a == "--by-line" or a == "--json":
+                outs.append(a)
+            i += 1
+        else:
+            pos.append(a)
+            i += 1
+    if len(pos) < sp.need:
+        bad_args("missing " + String(" ").join(sp.names.split(" ")[len(pos) :]), kind)
+    if len(pos) > sp.need:
+        bad_args("unexpected argument " + pos[sp.need], kind)
+    if len(outs) > 1 and (kind == "table" or select):
+        var two = List[String]()  # --json only clashes with --html: it is the JSON form of any other output
+        for o in outs:
+            if o != "--json" or "--html" in outs:
+                two.append(o)
+        if len(two) > 1:
+            bad_args(two[0] + " and " + two[1] + " are two outputs, give one", kind)
+    var out = List[String]()
+    out.append(String(args[0]))
+    out.append(kind)
+    for p in pos:
+        out.append(p)
+    for o in opts:
+        out.append(o)
+    return out^
+
+
+def main():
+    try:
+        run()
+    except e:
+        print("FAIL " + String(e))
+        exit(1)
+
+
+def run() raises:
+    var orig = List[String]()
     for a in argv():
-        args.append(String(a))
-    if len(args) < 2:
+        orig.append(String(a))
+    if len(orig) < 2:
         print(USAGE)
         exit(1)
-    var cmd = args[1]
-    if cmd == "-h" or cmd == "--help" or cmd == "help":
+    if orig[1] == "-h" or orig[1] == "--help" or orig[1] == "help":
         print(USAGE)
         return
+    var args = parse_args(orig)
     if flag(args, "--gui"):
-        gui_handoff(args)
+        gui_handoff(orig)
         return
+    var cmd = args[1]
     if cmd == "diff":
         diff_main(args)
-        return
-    if cmd == "phone" or cmd == "phone-diff" or cmd == "phone-budget":  # Adreno captures from scripts/ww-phone (src/phone.mojo)
+    elif cmd == "phone" or cmd == "phone-diff" or cmd == "phone-budget":  # Adreno captures from scripts/ww-phone (src/phone.mojo)
         phone_main(args)
-        return
-    if cmd == "occ":  # wavewait occ CODEOBJ: the waves per SIMD each kernel allows, and the limit
-        for k in occupancy(args[2]):
-            print(String(k[1]) + " " + k[2] + " " + k[0])
-        return
-    if cmd == "app":
-        if opt(args, "--dispatch", "") != "" or opt(args, "--kernel", "") != "":
-            var an_a = capture(args)
-            emit(an_a, args, True)
-            return
-        app_main(args)
-        return
-    if cmd == "budget":
+    elif cmd == "occ":  # wavewait occ CODEOBJ: the waves per SIMD each kernel allows, and the limit
+        occ_main(args)
+    elif cmd == "app" and opt(args, "--dispatch", "") == "" and opt(args, "--kernel", "") == "":
+        app_list_main(args)
+    elif cmd == "app":
+        var an_a = capture(args)
+        emit(an_a, args, True)
+    elif cmd == "budget":
         budget_main(args)
-        return
-    if cmd == "rank":
+    elif cmd == "rank":
         rank_main(args)
-        return
-    if cmd == "sim":
+    elif cmd == "sim":
         print("sim: blocked, the per-SIMD scheduler does not exist yet (docs/W7-blocked.md)")
         exit(2)
-    if cmd == "table" and len(args) < 3:
-        print("usage: wavewait table DIR [options]")
-        exit(1)
-    var an = capture(args)
-    emit(an, args, False)
+    else:
+        var an = capture(args)
+        emit(an, args, False)
+
+
+def occ_main(args: List[String]) raises:
+    """wavewait occ CODEOBJ [--json]: the waves per SIMD each kernel of a code object allows, and the limit."""
+    if not exists(args[2]):
+        die("FAIL input: no code object " + args[2])
+    if not exists("/usr/bin/llvm-readelf"):
+        die("FAIL input: /usr/bin/llvm-readelf is missing (the system LLVM reads the kernel notes)")
+    var ks = occupancy(args[2])
+    if not len(ks):
+        die("FAIL input: no kernel in " + args[2] + " (a gfx1100 code object holds kernel notes)")
+    if flag(args, "--json"):
+        print(occ_json(ks))
+        return
+    for k in ks:
+        print(String(k[1]) + " " + k[2] + " " + k[0])
+
+
+def app_list_main(args: List[String]) raises:
+    """wavewait app RUNDIR [--top N] [--json]: one row per dispatch; exit 3 when a walk lost alignment."""
+    var rows = app_list(args[2])
+    var order = app_order(rows, atol(opt(args, "--top", "-1"), 10))
+    if flag(args, "--json"):
+        print(app_json(args[2], rows, order))
+    else:
+        print_app(rows, order)
+    var bad = 0
+    for r in rows:
+        bad += 1 if r.mism else 0
+    if bad and "--allow-mism" not in args:
+        if not flag(args, "--json"):
+            print("FAIL walk:", bad, "dispatches with mism > 0: their rows are not trusted (--allow-mism accepts them)")
+        exit(3)
+
+
+def rank_main(args: List[String]) raises:
+    """wavewait rank RUNDIR [--top N] [--stages FILE] [--wide] [--json]: kernels by summed time, costliest first, and the GPU's idle share."""
+    var stages = opt(args, "--stages", "")
+    if stages != "" and not exists(stages):
+        die("FAIL input: no stage file " + stages)
+    var rep = rank_report(args[2], stages)
+    var top = atol(opt(args, "--top", "20"), 10)
+    if flag(args, "--json"):
+        print(rank_json(rep, top))
+    else:
+        print_rank(rep, top, flag(args, "--wide"))
 
 
 def capture(args: List[String]) raises -> Analysis:
@@ -331,6 +500,7 @@ def capture(args: List[String]) raises -> Analysis:
     if args[1] == "app":
         return app_one(args, tl, want_lines)
     var dir = String(args[2]) if args[1] == "table" else String(args[1])
+    check_capture(dir)
     return analyze(dir, tl, dir + "/codeobj.out" if want_lines else "")
 
 
@@ -365,6 +535,17 @@ def emit(ref an: Analysis, args: List[String], app: Bool) raises:
     var html = opt(args, "--html", "")
     if html != "":
         write_html(an, html)
+    elif flag(args, "--json"):
+        var view = String("")  # the view the flags name adds its key to the one table object
+        if flag(args, "--exposed"):
+            view = "exposed"
+        elif flag(args, "--loops"):
+            view = "loops"
+        elif flag(args, "--hints"):
+            view = "hints"
+        elif flag(args, "--by-line"):
+            view = "lines"
+        print(table_json(an, view, top if flag(args, "--top") else 0))
     elif flag(args, "--exposed"):
         print_exposed(an, top)
         print_energy(an, args)
@@ -376,8 +557,6 @@ def emit(ref an: Analysis, args: List[String], app: Bool) raises:
         print_classes(an, Float64(atof(opt(args, "--watts", "0"))), Float64(atof(opt(args, "--tok-s", "0"))))
     elif flag(args, "--by-line"):
         print_by_line(an)
-    elif flag(args, "--json"):
-        print_json(an)
     else:
         # --top N cuts the table of an app dispatch and every --causes table; the plain capture table stays whole
         # (its golden, and --top 0 meaning "all rows", predate the cut)

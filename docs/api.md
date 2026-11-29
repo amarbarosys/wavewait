@@ -8,18 +8,24 @@ Every command prints to stdout. The only file the binary writes is the `--html` 
 | code | meaning |
 |---|---|
 | 0 | done |
-| 1 | usage error, a `FAIL ...` line (missing input, no matching dispatch, no trace), or a broken `budget` rule |
+| 1 | a `FAIL ...` line: a usage error (`FAIL args: ...` and the usage line), a missing or unreadable input (`FAIL input: ...`), no matching dispatch or trace, or a broken `budget` rule |
 | 2 | `wavewait sim` (blocked, see `W7-blocked.md`) |
 | 3 | `FAIL walk`: the walk lost alignment (`mism` > 0), so the numbers are not trusted. `--allow-mism` prints them anyway, with `WARN` |
 
-An error that Mojo raises (for example an unknown budget rule) prints its message and exits 1.
+No Mojo trace reaches the user. A command line that the parser does not know is `FAIL args:` (an unknown flag, a flag
+without its value, a value that is not a number where one is wanted, a missing or extra argument, two outputs in one
+run) and exit 1, before any file is read. An error that Mojo still raises prints `FAIL <message>` and exits 1.
+With `--json`, a `FAIL` line is still text on stdout and the exit code is the verdict; a broken `budget` rule
+and an `app` list with `mism` > 0 print their JSON first (the `app` list then exits 3 without the text line).
 
 ## Inputs
 
 - **Capture dir** (`DIR`): `blob_N.bin` files and `pcmap.tsv`. `tools/from-att.sh` makes it from a rocprofv3 ATT run.
-  `--by-line` and `--json` also read `DIR/codeobj.out`.
+  `--by-line` and `--json` also read `DIR/codeobj.out`. A missing dir, `pcmap.tsv` or `blob_0.bin` is
+  `FAIL input: no pcmap.tsv in DIR (make it with tools/from-att.sh, or use: wavewait app RUNDIR)` and exit 1.
 - **Run dir** (`RUNDIR`): the `-d` directory of one `rocprofv3 --att` run (`app`, `diff --kernel`, `diff --dispatch`),
-  or of one `--kernel-trace --output-format csv` run (`rank`).
+  or of one `--kernel-trace --output-format csv` run (`rank`). `app` needs `/usr/bin/llvm-objdump` and says so
+  (`FAIL input: ...`) when it is missing.
 
 ## wavewait
 
@@ -28,15 +34,17 @@ An error that Mojo raises (for example an unknown budget rule) prints its messag
 One stall table for a capture dir: pc, average and maximum cycles since the wave's previous packet, waves, text.
 `table` is optional: `wavewait DIR` does the same. With no argument it prints
 the usage text (as `--help` prints it) and exits 1. Output file: none, except `--html`.
+The flags may come before or after `DIR`. A flag that is not in the table below is `FAIL args: unknown flag X`.
 
-Output flags. Use one per run. If you give several, the first in this order wins:
-`--html`, `--exposed`, `--loops`, `--hints`, `--by-class`, `--by-line`, `--json`, then the table.
+Output flags. Use one per run: two outputs are `FAIL args: --hints and --loops are two outputs, give one` (exit 1).
+`--json` is not a second output: it is the JSON form of the output next to it (below); only `--json` with `--html`
+is a clash.
 
 | flag | output |
 |---|---|
 | `--top N` | rows to print, default 10; `--top 0` prints every row. It cuts an `app` dispatch table and every `--causes` table to the N costliest rows and ends on the cause summary. The plain table of a capture dir stays whole; N there sizes the ranking below it |
 | `--causes` | moves each wait's cost onto the `s_waitcnt` or `s_barrier` that held the wave and labels each row with a cause. Total cycles stay the same |
-| `--json` | rows, totals, causes and classes as JSON with stable keys |
+| `--json` | rows, totals, causes and classes as JSON with stable keys (see below) |
 | `--by-class` | charged cycles, share and issues per wave, per instruction class (vmem load, vmem store, smem, lds, waitcnt by counter, spill = `scratch_*` plus `v_readlane`/`v_writelane`, barrier = `s_barrier`, VALU, ...) |
 | `--by-line` | cost per source line (DWARF; build the kernel with `-g`) |
 | `--hints` | fix hints from the measured gfx1100 timing: hoist, empty wait, VOPD pair, LDS bank, and `divergent` |
@@ -44,28 +52,64 @@ Output flags. Use one per run. If you give several, the first in this order wins
 | `--loops` | charged cycles per innermost loop; a poll loop is flagged `spin`. Uses `--top` |
 | `--html OUT` | writes a self-contained per-wave timeline page to `OUT` (at most 64 lanes) and prints `wrote OUT (N lanes, M bars)` |
 | `--allow-mism` | print a walk with `mism` > 0 (with `WARN`) instead of `FAIL walk` and exit 3 |
+| `--watts W`, `--mhs M`, `--tok-s T` | the numbers of the energy lines of `--exposed` and `--by-class`; each wants a number |
 
 Warnings printed after a table: `WARN N packets matched no instruction class` (alignment suspect) and
-`WARN N of M waves never ended` (the trace stopped early; the totals cover only the part it holds).
+`WARN N of M waves never ended` (the trace stopped early; the totals cover only what it holds).
 
-### `wavewait app RUNDIR`
+**JSON.** The table object keeps its keys in this order: `dir`, `waves`, `grand`, `exposed`, `idle`, `tail`, `span`,
+`rows` (each `pc`, `text`, `waves`, ...), `causes`, `classes`; then `schema` (1), `kernel`, `mism`, `open`,
+`first_mismatch`, `functions` (charged cycles per function of the code object). With `--hints`, `--loops`,
+`--exposed` or `--by-line` the same object gains one more key at the end: `hints`, `loops` (with `loops_outside` and
+`loops_spin`), `exposed_rows` or `lines`. `--top N` limits `loops` and `exposed_rows`.
+
+```
+$ wavewait fixtures/saxpy_cu --exposed --top 1 --json
+{ "dir": "fixtures/saxpy_cu", "waves": 4, "grand": 12897, ..., "schema": 1, "kernel": "", "mism": 0, "open": 0,
+  "first_mismatch": "", "functions": {},
+  "exposed_rows": [ {"pc": 6400, "charged": 3537, "exposed": 883, "overlap": 75, "cause": "wave start", "text": "s_clause 0x2"} ] }
+```
+
+### `wavewait app RUNDIR [--top N] [--json]`
 
 One summary row per dispatch of a rocprofv3 ATT run: kernel, cycles, waves, top cause, `open`, `mism`, dispatch number.
-Exit 1 with `FAIL app: no dispatch in RUNDIR`. Exit 3 if any dispatch has `mism` > 0 (unless `--allow-mism`).
+After the `N dispatches, C cycles` line it adds `K of M dispatches had no wave on the traced CU: the grid did not reach it
+(launch 192 or more workgroups)` when K > 0. `--top N` shows the N costliest dispatches by cycles (`--top 0`: all, by
+cycles); without it the rows are in dispatch order. Exit 1 with `FAIL app: no dispatch in RUNDIR`. Exit 3 if any dispatch
+has `mism` > 0 (unless `--allow-mism`). Only `--top`, `--json` and `--allow-mism` are flags of the list.
+
+```
+$ wavewait app fixtures/app --json
+{ "schema": 1, "dir": "fixtures/app",
+  "dispatches": [ {"kernel": "saxpy", "cycles": 38743, "waves": 8, "top_cause": "wave start", "open": 0, "mism": 0, "dispatch": 1},
+                  {"kernel": "__amd_rocclr_fillBufferAligned", "cycles": 0, "waves": 0, "top_cause": "-", "open": 0, "mism": 0, "dispatch": 2} ],
+  "count": 2, "cycles": 38743, "no_wave": 1, "mism_dispatches": 0 }
+```
 
 ### `wavewait app RUNDIR (--dispatch N | --kernel PREFIX) [flags]`
 
-The full analysis of one dispatch, walked against its own code object. Takes every output flag above.
-`--kernel` matches the start of the kernel name as `app` prints it. The selector must match exactly one dispatch;
-otherwise `FAIL app: N dispatches match (want exactly 1; add --dispatch N)` and exit 1.
+The full analysis of one dispatch, walked against its own code object. Takes every output flag above, `--json` included
+(the table object, with `kernel` set). `--kernel` matches the start of the kernel name as `app` prints it. The selector
+must match exactly one dispatch; otherwise `FAIL app: N dispatches match (want exactly 1; add --dispatch N)` and exit 1.
+`--dispatch` and `--kernel` need their value (`FAIL args: --dispatch needs a value`).
 
-### `wavewait rank RUNDIR [--top N] [--stages FILE]`
+### `wavewait rank RUNDIR [--top N] [--stages FILE] [--wide] [--json]`
 
 Every kernel of a whole process, from the `*_kernel_trace.csv` of a `rocprofv3 --kernel-trace --output-format csv` run:
 share, ms, dispatches, average us, and `mid` (the iteration to give `--kernel-iteration-range` for a warm capture).
 Default `--top 20`. `--stages FILE` adds per-stage rows from a stage file that `tools/comfy_stages.py` writes.
+Kernel names are cut to the terminal width (`ioctl` on stdout, else `$COLUMNS`, else 120) with `...` in the middle;
+`--wide` and `--json` keep the full name.
 Exit 1 with `FAIL rank: ...` when `RUNDIR` has no `*_kernel_trace.csv`, a csv lacks `Kernel_Name`, `Start_Timestamp` or
 `End_Timestamp`, or the stage file is empty. Recipe: `pytorch.md`.
+
+```
+$ wavewait rank fixtures/rank --top 1 --json
+{ "schema": 1,
+  "kernels": [ {"name": "Cijk_Ailk_Bljk_SB_MT128x64x8_...", "share": 66.2, "ms": 3.0, "n": 5, "avg_us": 599.6, "mid": 3} ],
+  "dispatches": 60, "kernel_count": 10, "kernel_ms": 4.5, "span_ms": 5.1,
+  "busy_ms": 4.5, "window_ms": 5.1, "idle_percent": 10.3, "stages": [] }
+```
 
 ### `wavewait diff A B [--top N] [--by-class] [--json]`
 
@@ -78,10 +122,10 @@ The same for one dispatch of two ATT run dirs; one selector for both sides. Prin
 cycles (`dcycles`; default 20, `--top 0` = all), the class table (with `--by-class`), the cause table (cycles A, B,
 shift) and `total cycles A -> B`. Above 4M cells the alignment is Hirschberg's, which needs linear memory;
 `WAVEWAIT_ALIGN_CELLS` changes that limit. With fewer than two dirs it prints
-`usage: wavewait diff A B [--kernel PREFIX | --dispatch N] [--top N] [--by-class] [--json]` and exits 1.
+`FAIL args: missing B` and the usage line `usage: wavewait diff A B [--kernel PREFIX | --dispatch N] [--top N] [--by-class] [--json] [--allow-mism]`, and exits 1.
 Exit 3 on a walk with `mism` > 0.
 
-### `wavewait budget FILE DIR`
+### `wavewait budget FILE DIR [--json]`
 
 Gate a capture. `FILE` holds one rule per line; `#` starts a comment:
 
@@ -92,13 +136,27 @@ cause NAME PCT    # max share of one cause in percent; NAME may contain spaces
 ```
 
 For each broken rule it prints `OVER <rule> (have N)`, then exits 1. When no rule breaks it prints
-`ok budget: N cycles within FILE` and exits 0. An unknown rule raises `budget: unknown rule ...` (exit 1).
-Exit 3 on a walk with `mism` > 0.
+`ok budget: N cycles within FILE` and exits 0. A missing `FILE` is `FAIL input: no budget file FILE`; an unknown rule
+is `FAIL budget: unknown rule ...` (exit 1). Exit 3 on a walk with `mism` > 0.
+`--json` prints every rule with its limit and what the capture has, and the verdict, and still exits 1 on `over`:
 
-### `wavewait occ CODEOBJ`
+```
+$ wavewait budget fixtures/budget/saxpy_cu.budget fixtures/saxpy_cu --json
+{ "schema": 1, "file": "fixtures/budget/saxpy_cu.budget", "dir": "fixtures/saxpy_cu",
+  "rules": [ {"rule": "cycles 12897", "limit": 12897, "have": 12897, "over": false}, ... ],
+  "verdict": "ok" }
+```
+
+### `wavewait occ CODEOBJ [--json]`
 
 One line per kernel of a code object: `N limit name`. `N` is the waves per SIMD the kernel allows; `limit` is
-`vgpr`, `lds` or `waves` (LLVM's rules). Exit 0.
+`vgpr`, `lds` or `waves` (LLVM's rules). Exit 0. A missing file, a missing `/usr/bin/llvm-readelf` or a file with no
+kernel is `FAIL input: ...` and exit 1.
+
+```
+$ wavewait occ fixtures/occ/occ-cu.co --json
+{ "schema": 1, "kernels": [ {"name": "_Z1kILi4ELi0EEvPfPKf", "waves": 16, "limit": "waves"}, ... ] }
+```
 
 ### `wavewait -h | --help | help`
 
@@ -108,12 +166,28 @@ Prints the usage of every subcommand and flag and exits 0. `wavewait` with no ar
 
 Phone GPU captures from `scripts/ww-phone` (no SQTT on a phone: one cause per kernel, not per instruction). `OUT` holds
 `counters.tsv`, `list`, `run.txt` (and `causes.tsv` on Mali, else `assets/adreno-causes.tsv` maps the counters).
+`--json` on each prints the same numbers as JSON (the text is unchanged); the flag is never read as a directory.
+A `share` is the percent the text table prints, with its decimal.
 
 | command | output | exit |
 |---|---|---|
-| `phone OUT` | the cause table (alu, mem, fetch, efu, branch, wait, ls, tex: share and cycles per us) and `top cause: NAME -> advice` | 0; 1 `FAIL ...` |
-| `phone-diff OLD NEW` | kernel time and per-cause cycles of NEW against OLD | 0; 1 `FAIL ...` |
-| `phone-budget OUT FILE` | rules `us N [+P%]`, `cycles N [+P%]`, `cause NAME P`; one `OVER ...` line per broken rule | 0 all met; 1 any `OVER` |
+| `phone OUT [--json]` | the cause table (alu, mem, fetch, efu, branch, wait, ls, tex: share and cycles per us) and `top cause: NAME -> advice` | 0; 1 `FAIL ...` |
+| `phone-diff OLD NEW [--json]` | kernel time and per-cause cycles of NEW against OLD | 0; 1 `FAIL ...` |
+| `phone-budget OUT FILE [--json]` | rules `us N [+P%]`, `cycles N [+P%]`, `cause NAME P`; one `OVER ...` line per broken rule | 0 all met; 1 any `OVER` |
+
+```
+$ wavewait phone fixtures/oneplus-alu --json
+{ "schema": 1, "capture": "fixtures/oneplus-alu", "kernel_us": 4237, "busy_cycles": 4033513,
+  "causes": [ {"name": "alu", "share": 64.0, "cycles_per_us": 1595}, ... ],
+  "top_cause": "alu", "advice": "ALU bound: cut instructions per element (...)" }
+$ wavewait phone-diff fixtures/oneplus-alu fixtures/oneplus-stream --json
+{ "schema": 1, "old": "fixtures/oneplus-alu", "new": "fixtures/oneplus-stream",
+  "kernel_us": {"old": 4237, "new": 4807}, "busy_cycles": {"old": 4033513, "new": 2401037},
+  "causes": [ {"name": "alu", "share": {"old": 64.0, "new": 19.5}, "cycles_per_us": {"old": 1595, "new": 136}}, ... ] }
+$ wavewait phone-budget fixtures/oneplus-alu fixtures/oneplus-alu/kernel.budget --json
+{ "schema": 1, "capture": "fixtures/oneplus-alu", "file": "fixtures/oneplus-alu/kernel.budget",
+  "rules": [ {"rule": "us 4500 +40%", "limit": 6300, "have": 4237, "over": false}, ... ], "verdict": "ok" }
+```
 
 ### `wavewait sim`
 

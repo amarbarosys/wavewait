@@ -521,7 +521,7 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
             if (p.kind == WAVESTART or p.kind == WAVEEND) and p.unit() // 4 == TRACED_CU:
                 alive[p.simd()] = alive[p.simd()] | 1 << p.wave() if p.kind == WAVESTART else alive[p.simd()] & ~(1 << p.wave())
             elif p.kind >= INST and not (p.kind == INST and bits(p.reg, 19, 13) >= 0x50 and bits(p.reg, 19, 13) <= 0x66):
-                has_inst = has_inst or p.kind == INST
+                has_inst = True  # any instruction token: a kernel of only VALU and s_nop/s_sleep emits no INST packet
                 seen += 1 if has_inst else 0
                 var m = bits(p.reg, 23, 8) if p.kind == IMM_MASK else 1 << p.wave()
                 var keep = cand

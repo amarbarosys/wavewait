@@ -67,6 +67,13 @@ the capture path on the GPU (saxpy, grid 1 refused, the 14 probes, a warm captur
   wavewait exits 3 with `FAIL walk`; `--allow-mism` shows it anyway. `open` > 0 means the trace stopped early.
 - **Raw table versus `--causes`.** In the raw table a wait's cost shows on the instruction after it. `--causes`
   moves it onto the `s_waitcnt` or `s_barrier` that held the wave. Cycles stay the same.
+- **Causes are decided per issue.** `issue wait` = other waves of the traced SIMD kept it busy (the other SIMDs are not
+  in the trace); `valu dep`, `salu dep`, `lds queue`, `vmem issue` are latency labels from the text, not a proven
+  dependency. `WAVEWAIT_PACKETS=all` dumps every walked issue to check a label by hand.
+- **`divergent` reads `ran A..B times per wave, taken C..D`**: waves that ran a branch a different number of times.
+- **Every output has `--json`** (table, `--hints`, `--loops`, `--exposed`, `--by-line`, `app`, `rank`, `occ`,
+  `budget`, `phone`, `phone-diff`, `phone-budget`); an unknown flag or a bad value is `FAIL args`, exit 1. Scripts read
+  `rank --wide` or `--json`: the text cuts long kernel names.
 - **A hint is a lead, the diff after the edit is the verdict.**
 - **The first dispatch of a kernel runs at cold clocks.** Run a second of other GPU work first, or trace a later
   dispatch: `tools/att-warm.sh` does it, or `ATT_EXTRA="--kernel-iteration-range [N-N]"` by hand.

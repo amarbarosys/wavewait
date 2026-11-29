@@ -43,11 +43,11 @@ is a clash.
 | flag | output |
 |---|---|
 | `--top N` | rows to print, default 10; `--top 0` prints every row. It cuts an `app` dispatch table and every `--causes` table to the N costliest rows and ends on the cause summary. The plain table of a capture dir stays whole; N there sizes the ranking below it |
-| `--causes` | moves each wait's cost onto the `s_waitcnt` or `s_barrier` that held the wave and labels each row with a cause. Total cycles stay the same |
+| `--causes` | moves each wait's cost onto the `s_waitcnt` or `s_barrier` that held the wave and labels each row with a cause. The cause is decided per issue (a wave's first issue `wave start`; a wait keeps its counter; 8 charged cycles or less `issue`; 150 or more on a pc that starts or crosses a 128 B code line `fetch`; `issue wait` when other waves of the traced SIMD issued in half the cycles since this wave's last issue; else the text label), and a row takes the cause holding most of its cycles (README `### --causes`). Total cycles stay the same |
 | `--json` | rows, totals, causes and classes as JSON with stable keys (see below) |
 | `--by-class` | charged cycles, share and issues per wave, per instruction class (vmem load, vmem store, smem, lds, waitcnt by counter, spill = `scratch_*` plus `v_readlane`/`v_writelane`, barrier = `s_barrier`, VALU, ...) |
 | `--by-line` | cost per source line (DWARF; build the kernel with `-g`) |
-| `--hints` | fix hints from the measured gfx1100 timing: hoist, empty wait, VOPD pair, LDS bank, and `divergent` |
+| `--hints` | fix hints from the measured gfx1100 timing: hoist, empty wait, VOPD pair, LDS bank, and `divergent` (`ran A..B times per wave, taken C..D`: executions are taken plus not taken) |
 | `--exposed` | rows by exposed cycles (the traced SIMD's idle cycles), then occupancy. Uses `--top` |
 | `--loops` | charged cycles per innermost loop; a poll loop is flagged `spin`. Uses `--top` |
 | `--html OUT` | writes a self-contained per-wave timeline page to `OUT` (at most 64 lanes) and prints `wrote OUT (N lanes, M bars)` |
@@ -198,7 +198,7 @@ Blocked. Prints a message and exits 2.
 | variable | effect |
 |---|---|
 | `WAVEWAIT_ALIGN_CELLS` | cell count above which `diff` uses the linear-memory alignment (default 4194304) |
-| `WAVEWAIT_PACKETS=W` | debug: print wave W's first 400 packets and the pc each lands on; `MISS` marks lost alignment |
+| `WAVEWAIT_PACKETS=W` | debug: print every issue of wave slot W (`all`: of every walked wave, plus a `WAVE` line per wave start): time, slot, cycles since the wave's last issue, charged cycles, pc, size, op, class, text; `MISS` marks lost alignment. No packet cap |
 | `WAVEWAIT_ONLY=W` | check: walk one wave slot only |
 
 ## Scripts

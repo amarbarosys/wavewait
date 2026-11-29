@@ -175,8 +175,10 @@ struct Table(Movable):
     var exposed: List[Int]  # SIMD idle cycles charged here, in XL units
     var ord: List[Int32]  # flat by pc: the row's ordinal in `order`
     var cc: List[Int]  # charged cycles by row ordinal * NCAUSE + cause: the cause of every issue, summed
-    var bmin: Dict[Int, Int]  # taken branch pc -> min / max times one ended wave took it (not-taken: op 4, not counted)
+    var bmin: Dict[Int, Int]  # branch pc -> min / max times one ended wave took it (op 3) ...
     var bmax: Dict[Int, Int]
+    var emin: Dict[Int, Int]  # ... and executed it, taken (op 3) or not (op 4)
+    var emax: Dict[Int, Int]
 
     def __init__(out self, first: Int, n: Int):
         self.order = List[Int]()
@@ -191,6 +193,8 @@ struct Table(Movable):
         self.cc = List[Int]()
         self.bmin = Dict[Int, Int]()
         self.bmax = Dict[Int, Int]()
+        self.emin = Dict[Int, Int]()
+        self.emax = Dict[Int, Int]()
 
     def i(self, a: Int) -> Int:
         return (a - self.first) >> 2
@@ -552,7 +556,7 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         var occ = 0
         var span = 0
         var occ_max = 0
-        var bcount = Dict[Int, Int]()  # branch pc << 5 | wave slot -> times the wave alive in that slot took it
+        var bcount = Dict[Int, Int]()  # branch pc << 5 | wave slot -> executions << 32 | takes of the wave alive in that slot
         var ended = 0  # traced waves ended so far
         var lost = 0  # wave slots whose packets stopped matching the code (a trap handler: CWSR save on preemption)
         while p.next():
@@ -683,12 +687,22 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                         pc[w] = regs[w << 8 | pm.addend[a]]
                         regs[rkey] = a + az  # where its s_setpc_b64 returns
                     elif p.kind == INST and opv == JUMP:  # taken branch: simm16 dwords after the next pc
-                        if a not in tab.bmin:  # a wave that ended before this branch was first taken took it 0 times
+                        if a not in tab.bmin:  # a wave that ended before this branch first ran took and ran it 0 times
                             tab.bmin[a] = 0 if ended else -1
                             tab.bmax[a] = 0 if ended else -1
-                        bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + 1
+                            tab.emin[a] = tab.bmin[a]
+                            tab.emax[a] = tab.bmin[a]
+                        bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + (1 << 32 | 1)
                         var off = pm.word[a] & 0xFFFF
                         pc[w] = a + az + 4 * (off - 0x10000 if off & 0x8000 else off)
+                    elif p.kind == INST and opv == 4:  # a branch not taken: it falls through, but it ran
+                        if a not in tab.bmin:
+                            tab.bmin[a] = 0 if ended else -1
+                            tab.bmax[a] = 0 if ended else -1
+                            tab.emin[a] = tab.bmin[a]
+                            tab.emax[a] = tab.bmin[a]
+                        bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + (1 << 32)
+                        pc[w] = a + az
                     elif p.kind == INST and opv == 5 and far_target(pm, a) >= 0:  # s_setpc_b64 of a long branch
                         pc[w] = far_target(pm, a)
                     elif rop & 7 == PC_SET and rkey in regs:
@@ -698,10 +712,13 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
             elif p.kind == WAVEEND and p.unit() == tu and pc[w] >= 0:
                 an.xtail += g - g_last[w]  # idle after its last traced issue (s_endpgm is never traced)
                 ended += 1
-                for b in tab.bmin.keys():  # wave-level divergence: did this wave take each branch as often as the others
+                for b in tab.bmin.keys():  # wave-level divergence: did this wave run and take each branch as often as the others
                     var v = bcount.pop(b << 5 | w, 0)
-                    tab.bmin[b] = v if tab.bmin[b] < 0 else min(tab.bmin[b], v)
-                    tab.bmax[b] = max(tab.bmax[b], v)
+                    var took = v & 0xFFFFFFFF
+                    tab.bmin[b] = took if tab.bmin[b] < 0 else min(tab.bmin[b], took)
+                    tab.bmax[b] = max(tab.bmax[b], took)
+                    tab.emin[b] = v >> 32 if tab.emin[b] < 0 else min(tab.emin[b], v >> 32)
+                    tab.emax[b] = max(tab.emax[b], v >> 32)
                 pc[w] = -1
                 alive_n -= 1
                 lost &= ~(1 << w)
@@ -743,6 +760,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         r.xsum = tab.exposed[tab.i(a)]
         r.bmin = tab.bmin.get(a, -1)
         r.bmax = tab.bmax.get(a, -1)
+        r.emin = tab.emin.get(a, -1)
+        r.emax = tab.emax.get(a, -1)
         an.xgrand += r.xsum
         var o = Int(tab.ord[tab.i(a)]) * NCAUSE
         var best = 0

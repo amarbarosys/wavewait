@@ -210,9 +210,21 @@ for m in wgp cu; do
   diff <(./build/wavewait occ fixtures/occ/occ-$m.co | awk -v m=$m '{print m, $1, $3}') <(grep "^$m " fixtures/occ/expected.txt) >/dev/null || { echo "FAIL occ: $m differs from hipcc's Occupancy"; exit 1; }
 done
 grep -q '^occupancy: mean 4.0, max 4 waves on the traced SIMD; the code object allows 5 (limited by vgpr)$' <<<"$(./build/wavewait app fixtures/app_mega --kernel mega --exposed --top 1)" || { echo "FAIL occ: mega occupancy line"; exit 1; }
-# divergent: fixtures/app_div's waves loop 1 or 3 times (AMD's per-wave files: the branch issued 1 or 3 times, a
-# not-taken one is not counted), so the hint names its back edge as taken 0..2 times; no uniform capture fires it
-grep -q '^0x1a08 .*divergent .*s_cbranch_execnz 65501 (taken 0..2 times per wave)$' <<<"$(./build/wavewait app fixtures/app_div --dispatch 1 --hints)" || { echo "FAIL divergent: app_div back edge"; exit 1; }
+# divergent: fixtures/app_div's waves loop 1 or 3 times. AMD's per-wave files say how often each wave issued the back edge
+# (s_cbranch_execnz, taken or not): the hint's "ran A..B times per wave" must be exactly that; the taken counts (the last
+# issue falls through: 0..2) are the walk's own, frozen here; no uniform capture fires it
+amd=$(python3 - <<'PY'
+import glob, json
+d = glob.glob('fixtures/app_div/ui_output_*_dispatch_1')[0]
+idx = [r[2] for r in json.load(open(d + '/code.json'))['code'] if r[0].startswith('s_cbranch_execnz')]
+assert len(idx) == 1, idx
+n = [sum(1 for i in json.load(open(f))['wave']['instructions'] if i[4] == idx[0]) for f in sorted(glob.glob(d + '/se0_sm*_sl*_wv0.json'))]
+assert len(n) == 8 and min(n) < max(n), n
+print(min(n), max(n))
+PY
+) || { echo "FAIL divergent: AMD's per-wave files of app_div"; exit 1; }
+set -- $amd
+grep -q "^0x1a08 .*divergent .*s_cbranch_execnz 65501 (ran $1\.\.$2 times per wave, taken 0\.\.2)\$" <<<"$(./build/wavewait app fixtures/app_div --dispatch 1 --hints)" || { echo "FAIL divergent: app_div back edge is not 'ran $1..$2 times per wave, taken 0..2' (AMD's per-wave files, the golden taken counts)"; exit 1; }
 for c in fixtures/saxpy_cu fixtures/probe fixtures/gemv_q4k "app fixtures/app_gemv --dispatch 4"; do
   ./build/wavewait $c --hints | grepq  divergent && { echo "FAIL divergent: fires on uniform $c"; exit 1; }
 done

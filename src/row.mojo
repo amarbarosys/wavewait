@@ -19,8 +19,10 @@ struct Row(ImplicitlyCopyable):
     var cause: String
     var line: Int
     var file: String  # the DWARF source file, "" when the capture has no debug info
-    var bmin: Int  # a taken branch: min / max times one wave took it (-1: never taken); they differ when the waves
+    var bmin: Int  # a branch: min / max times one wave took it (op 3; -1: never executed); they differ when the waves
     var bmax: Int  # disagree on the path (wave-level divergence; lane-level EXEC is not in the trace)
+    var emin: Int  # and min / max times one wave executed it, taken (op 3) or not (op 4)
+    var emax: Int
     var xsum: Int  # exposed: SIMD idle cycles this instruction cost, shared among the waves waiting then (XL units)
 
     def __init__(out self, pc: Int, size: Int, text: String):
@@ -38,6 +40,8 @@ struct Row(ImplicitlyCopyable):
         self.xsum = 0
         self.bmin = -1
         self.bmax = -1
+        self.emin = -1
+        self.emax = -1
 
 
 # One analysed capture: the rows, the cause totals, and the per-wave timeline (the first

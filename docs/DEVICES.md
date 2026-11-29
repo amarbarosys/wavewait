@@ -251,8 +251,8 @@ a duration, not stall causes, and is not wavewait's report. Reopen if a PowerVR-
 |---|---|
 | `check-live-phone.sh oneplus` | `ok live: oneplus`: alu top alu, stream top mem, efu top efu, branch and fetch top alu (not asserted); busy cycles against the fixtures 4033513 -> 4032464, 2401037 -> 2399380, 5694320 -> 5692535 (0 %); gemv_best checksum -4153.16 |
 | `check-live-phone.sh ce56368f` (the serial) | `ok live: ce56368f`: the same top causes; 4033513 -> 4033427, 2401037 -> 2404022, 5694320 -> 5695700 (0 %); checksum -4153.16 |
-| `LOCK_WAIT=60 check-live-phone.sh xiaomi` | run-only, `ok live: xiaomi (run-only)`: two wireless entries (`192.168.178.47:37805`, `adb-6d344501-0IVHWk._adb-tls-connect._tcp`) resolve to one phone, psn 6d344501, lock `phone-6d344501.lock`; gemv_best.adreno.cl checksum -4153.16, best 443 us/run after 1 s of warm-up |
-| `WW_RESOLVE_ONLY=1 ww-phone flip ...` | serial `R5CTB2LHPDE` (USB; the wireless `192.168.178.63:43633` is attached too), psn R5CTB2LHPDE, gen a7xx, lock `phone-R5CTB2LHPDE.lock`; getprop only, no kernel (the tester lane uses this phone) |
+| `LOCK_WAIT=60 check-live-phone.sh xiaomi` | run-only, `ok live: xiaomi (run-only)`: two wireless entries (`192.0.2.47:37805`, `adb-6d344501-0IVHWk._adb-tls-connect._tcp`) resolve to one phone, psn 6d344501, lock `phone-6d344501.lock`; gemv_best.adreno.cl checksum -4153.16, best 443 us/run after 1 s of warm-up |
+| `WW_RESOLVE_ONLY=1 ww-phone flip ...` | serial `R5CTB2LHPDE` (USB; the wireless `192.0.2.63:43633` is attached too), psn R5CTB2LHPDE, gen a7xx, lock `phone-R5CTB2LHPDE.lock`; getprop only, no kernel (the tester lane uses this phone) |
 | `check-live-phone.sh samsung` | `PENDING`: SM-A217F is not attached, so Mali stays unverified |
 | `ww-phone 0123456789ABCDEF ...` | `FAIL device: 0123456789ABCDEF has no Adreno or Mali counter path`, exit 1 |
 

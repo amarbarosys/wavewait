@@ -74,7 +74,7 @@ phone "$SCRIPTS/ww-phone" flip "$T/o/flip" examples/phone/alu.cl
 [ "$rc" = 0 ] && [ "$(field serial)" = R5CTB2LHPDE ] || no resolver "flip: want serial R5CTB2LHPDE (USB listed after the wireless entry), exit 0; got exit $rc: $(tr '\n' '|' <<<"$out" | cut -c1-200)"
 lock_usb=$(field lock); [ "$(basename "${lock_usb:-none}")" = phone-R5CTB2LHPDE.lock ] || no resolver "flip lock is '${lock_usb:-none}', want phone-R5CTB2LHPDE.lock"
 DEVS=$fx/devices-flip-wifi.txt phone "$SCRIPTS/ww-phone" flip "$T/o/flip" examples/phone/alu.cl
-[ "$(field serial)" = 192.168.178.63:43633 ] && [ "$(field psn)" = R5CTB2LHPDE ] && [ "$(field lock)" = "$lock_usb" ] \
+[ "$(field serial)" = 192.0.2.63:43633 ] && [ "$(field psn)" = R5CTB2LHPDE ] && [ "$(field lock)" = "$lock_usb" ] \
   || no resolver "flip on wireless only: want its own serial and the lock of the USB entry ($lock_usb); got '$(field serial)' '$(field lock)'"
 DEVS=$fx/devices-xiaomi-wifi.txt phone "$SCRIPTS/ww-phone" xiaomi "$T/o/x" examples/phone/alu.cl
 lock_x=$(field lock); [ "$(field psn)" = 6d344501 ] && [ "$(basename "${lock_x:-none}")" = phone-6d344501.lock ] || no resolver "xiaomi with two wireless entries: want psn 6d344501 and one lock phone-6d344501.lock; got '$(field psn)' '${lock_x:-none}'"
@@ -105,7 +105,7 @@ trylock() {  # DEVICES-FILE: resolve flip and take its locks, waiting 1 s; rc an
   rc=0; out=$(env PATH="$stub:$PATH" HOME="$root/$T/home" STUB_DEVICES="$1" WW_LOCK_DIR="$root/$T/locks" WW_ADB_TRIES=1 LOCK_WAIT=1 \
     timeout 20 bash -c '. "$1"; ww_resolve flip && ww_lock' _ "$SCRIPTS/ww-adb" 2>&1) || rc=$?
 }
-for hold in phone-R5CTB2LHPDE.lock phone-192.168.178.63:43633.lock; do
+for hold in phone-R5CTB2LHPDE.lock phone-192.0.2.63:43633.lock; do
   flock -o "$T/locks/$hold" sleep 8 & hp=$!; sleep 0.5
   for devs in devices-flip-wifi.txt devices.txt; do
     trylock "$fx/$devs"; [ "$rc" = 1 ] && has "FAIL lock" || no resolver "$hold held, flip resolved from $devs: want FAIL lock (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-200)"

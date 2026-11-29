@@ -1,4 +1,4 @@
 List of devices attached
-192.168.178.47:37805   device product:nezha model:25128PNA1C device:nezha transport_id:17
+192.0.2.47:37805   device product:nezha model:25128PNA1C device:nezha transport_id:17
 adb-6d344501-0IVHWk._adb-tls-connect._tcp device product:nezha model:25128PNA1C device:nezha transport_id:16
 

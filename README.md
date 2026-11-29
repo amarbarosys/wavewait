@@ -81,7 +81,8 @@ Reading the table: in the raw table a wait's cost shows on the instruction that 
 
 Each packet's class (VALU, SALU, SMEM, branch, memory, barrier, IMMEDIATE) must fit the instruction it is
 assigned to; an instruction no packet fits is untraced and skipped (seen: `s_delay_alu` always, `s_clause`
-sometimes traced as IMMEDIATE, `s_endpgm` never). Packets that fit nothing print a WARN. Disassembly uses the
+sometimes traced as IMMEDIATE, `s_endpgm` never). A branch sends op 3 when taken and op 4 when not; the walk counts both
+per wave. Packets that fit nothing print a WARN. Disassembly uses the
 system LLVM 23: ROCm 7.2's objdump prints some gfx11 VOP3 as `.long` and shifts every later pc.
 
 ## Subcommands and outputs
@@ -97,7 +98,7 @@ system LLVM 23: ROCm 7.2's objdump prints some gfx11 VOP3 as `.long` and shifts 
 | `wavewait DIR --json` | rows + totals, stable keys, for scripts and agents | round-trips 28 rows |
 | `wavewait DIR --by-class [--watts W --tok-s T]` | charged cycles, share and issues per wave per instruction class: vmem load (`global_/buffer_/tbuffer_/flat_load*`, spill `scratch_*` and `v_readlane`/`v_writelane`, barrier `s_barrier`), vmem store (stores and atomics), smem (`s_load*`, `s_buffer_load*`), lds (`ds_*`), `s_waitcnt` split by counter (vmcnt, lgkmcnt, expcnt, vscnt, depctr, mixed = more than one counter), valu (`v_*`), salu (every other `s_*`, so `s_nop`, `s_clause` and `s_set_inst_prefetch_distance` count here), branch (`s_branch`, `s_cbranch*`), other; `--json` carries the same as `classes`. Cycles are the charged ones and sum to the table total; with W and T also each class's share of the board watts and mJ per token (cycle-share model, upper bound, not a measured split) | classes sum to 12897, issues = awk count |
 | `wavewait DIR --by-line` | costs per source line (DWARF, build with `-g`) | every pc mapped, addr2line agrees |
-| `wavewait DIR --hints` | fix hints from the measured gfx1100 timing (hoist, empty wait, VOPD, LDS bank) and `divergent`: the waves took a branch a different number of times | probe fires all 4, saxpy golden; app_div back edge taken 0..2, silent on uniform kernels |
+| `wavewait DIR --hints` | fix hints from the measured gfx1100 timing (hoist, empty wait, VOPD, LDS bank) and `divergent`: the waves took a branch a different number of times, with how often each wave ran it (`ran 1..3 times per wave, taken 0..2`) | probe fires all 4, saxpy golden; app_div back edge ran 1..3 times per wave as AMD's per-wave files say, silent on uniform kernels |
 | `wavewait DIR --exposed [--top N]` | rows by exposed cycles: the traced SIMD's idle cycles, each shared by the waves alive then, so a wait 8 waves sat in together counts once and cycles another wave issued in count not at all; then occupancy (mean, max waves alive) and the waves per SIMD the code object allows | rows + tail = SIMD idle; one wave slot (`WAVEWAIT_ONLY`) gives exposed = cycles - 1 per issue exactly |
 | `wavewait DIR --exposed --watts W [--mhs M]` | mining / energy view: the W share spent while the traced SIMD issued nothing, J/MH now and if every idle cycle issued at the same W (an upper bound: an idle SIMD still draws clock and leakage power) | no `--watts` = byte-identical `--exposed` output |
 | `wavewait occ CODEOBJ` | per kernel: waves per SIMD it allows and the limit (vgpr, lds, waves), LLVM's rules | 16/16 kernels equal hipcc's `; Occupancy:` (fixtures/occ) |
@@ -105,14 +106,15 @@ system LLVM 23: ROCm 7.2's objdump prints some gfx11 VOP3 as `.long` and shifts 
 | `wavewait app RUNDIR` | every dispatch of a rocprofv3 ATT run, one row per kernel | 2 kernels, saxpy row = its table (38342) |
 | `wavewait app RUNDIR --dispatch N` / `--kernel NAME` | the full table (and every flag below) of ONE dispatch, walked against its own code object | equals its app row |
 | `wavewait DIR --loops` | charged cycles per innermost loop (backward branch), poll loops flagged `spin` | cycles conserved on the megakernel fixture |
-| `WAVEWAIT_PACKETS=W wavewait ...` | debug: wave W's first 400 packets, the pc each lands on, MISS where the walk lost alignment | - |
+| `WAVEWAIT_PACKETS=W wavewait ...` | debug: every issue of wave slot W (`W` = `all`: of every walked wave, plus a `WAVE` line per wave start), no packet cap: time, slot, cycles since the wave's last issue, charged cycles, pc, size, op, class, text, MISS where the walk lost alignment | `checks/causes.sh` recomputes the causes from the `all` dump |
 | `wavewait budget FILE DIR` | `cycles N` / `cause NAME PCT` rules, exit 1 naming each broken rule | own numbers pass, -1 cycle and -10% fail |
 | `wavewait DIR --html OUT` | self-contained per-wave timeline page | 4 lanes x 112 bars |
 | `wavewait DIR [--causes] [--top N] --gui` | the causes and costliest rows in a window (imkit, picture above): starts `build/wavewait-gui` with the same arguments, which `check.sh` builds only when `mojo-imkit` is checked out next to this repo; the CLI never needs it | built when imkit is present |
 | `wavewait sim` | blocked: needs the per-SIMD scheduler (`docs/W7-blocked.md`) | exits 2 |
 
-Peak RSS on the 11 MB trace: 24.0 MB table, 24.1 MB `--html`; app mode on `fixtures/app` 45.2 MB.
-A 37 MB trace walks in 294 ms at 48.4 MiB (was 579 ms: a List allocated per packet).
+Peak RSS on the 11 MB trace: 23.9 MB table, 24.0 MB `--html`; app mode on `fixtures/app` 45.4 MB.
+A 37 MB trace walks in 0.34 s at 47.9 MiB (0.44 s at 48.1 MiB before the walk indexed flat per-pc lists instead of hashing
+a pc and comparing text per packet); a 32 MB `.att` through `app` takes 0.71 s at 70 MB (was 1.38 s at 68 MB: the cause table adds 4 MB).
 
 ## Limits
 
@@ -120,9 +122,16 @@ A 37 MB trace walks in 294 ms at 48.4 MiB (was 579 ms: a List allocated per pack
   decoder put `examples/diverge.hip` on SIMD 3. Earlier versions always walked SIMD 0.
 - `--exposed` sees one SIMD's issue stream: a cycle counts as hidden when another wave on that SIMD issued. AMD's
   rocprof-compute-viewer ranks pipes instead (WMMA > VALU > VMEM/LDS > SALU); the two numbers are not the same.
-- Divergence is wave level only: SQTT on gfx11 has no EXEC mask. `divergent` counts taken branches (op 3); a
-  not-taken branch sends op 4, which the walk does not count.
+- Divergence is wave level only: SQTT on gfx11 has no EXEC mask. `divergent` compares how often each wave took a branch (op 3)
+  and shows how often it ran it (taken plus not taken, op 4): `fixtures/app_div`'s back edge ran 1..3 times per wave, the
+  counts AMD's per-wave files give. Waves that never ended (`open`) are not in these counts.
+- Causes are decided per issue from the trace alone (`### --causes`). `issue wait` measures contention on the traced SIMD
+  only: waves on the other SIMDs of the WGP are not in the trace. `valu dep`, `salu dep`, `lds queue` and `vmem issue` are
+  latency labels from the instruction's text, given when the SIMD was not busy with other waves; the trace does not prove a
+  dependency. `fetch` is a 128 B code line first used after 150 or more cycles, inferred from the pc, not read from a counter.
 - ATT traces only workgroups that land on CU 3: launch enough of them (a single workgroup traces nothing).
+- A trace without instruction packets fails with `FAIL trace: no instruction packets` and says how many waves started on
+  which CUs (0 on CU 3: launch 192 or more workgroups; some on CU 3: the capture did not target it, `--att-target-cu 3`).
 - No emulator replay yet (`wavewait sim`, `docs/W7-blocked.md`).
 
 ## Mojo analyzer
@@ -137,9 +146,23 @@ fixture and 8 probe captures (loops and taken branches included). `--kernel PREF
 ### `--causes`
 
 Moves each wait's cost onto the `s_waitcnt` / `s_barrier` that held the wave (the next instruction keeps 1
-cycle), labels every row (wave start, mem, lds/smem, barrier, depctr, valu dep, lds queue, salu dep, vmem
-issue, fetch, issue wait, issue) from the measured gfx1100 timing in the `rdna3-sqtt-emu` skill, and sums the kernel
-by cause. Total cycles are conserved (check.sh). saxpy: 27% wave start, 25% lds/smem, 21% mem, 21% mem+lds.
+cycle) and names the cause of every issue, not of a row's average. For one issue of one wave, d = cycles since the wave's
+last issue, charged = d minus what a wait before it held, the first rule that fits decides:
+
+| rule | cause |
+|---|---|
+| the first issue of a wave | `wave start` |
+| a wait (`s_waitcnt`, `s_barrier`): its text, and the cycles it held the wave | `mem` (vmcnt, vscnt), `lds/smem` (lgkmcnt), `mem+lds/smem`, `barrier`, `depctr` |
+| charged 8 or less | `issue` |
+| charged 150 or more on an instruction that starts or crosses a 128 B code line | `fetch` |
+| another wave of the traced SIMD issued in at least half of the d - 1 cycles between the two issues | `issue wait`: contention on the SIMD, measured by one counter of cycles with an issue and one saved value per wave slot |
+| else the instruction's text | `valu dep` (`v_`), `lds queue` (`ds_`), `salu dep` (`s_`), `vmem issue` (the rest) |
+
+`valu dep` is a latency label, measured only as "no other wave kept the SIMD busy", never as a proven dependency; `issue
+wait` sees one SIMD. A row is labelled with the cause that holds most of its cycles, and the kernel's summary is the sum
+over issues. Total cycles are conserved (check.sh), and `checks/causes.sh` recomputes every cycle per cause from the
+`WAVEWAIT_PACKETS=all` dump with an independent awk oracle on `app_ts`, `app_mega` and `app_div`. saxpy: 27% wave start,
+25% lds/smem, 21% mem+lds, 20% mem.
 A kernel that calls a non-inlined device function (`s_swappc_b64`, `s_call_b64`) is walked through the call and
 back; `cycles by function` then splits the total between the kernel and each function it entered.
 
@@ -160,6 +183,10 @@ The decoder streams (no packet list): 11 MB trace 72 -> 23 MB peak, of which 11 
 
 `./check.sh` (CPU only): `tools/amd_oracle.py` checks every ATT fixture against AMD's own decoder (`code.json`): hits
 equal waves on every pc, each `s_waitcnt` within 1 cycle per wave. stall table of `fixtures/saxpy_cu` is aligned (28 instructions x 4 waves), Mojo == golden, `--causes` conserves cycles.
+Every `checks/*.sh` runs at the end (each takes `WW`, default `build/wavewait`, and prints `FAIL <step>: <reason>`):
+`checks/causes.sh` holds the per-issue cause oracle and the empty-trace texts. `checks/lib/snapshot.sh WW OUTDIR` writes
+every table, causes, json, hints, loops, exposed and by-class output of the capture dirs and every app dispatch of the
+fixtures with one sha256 manifest: a change that must not move a number leaves `diff` of two manifests empty.
 
 ## Phone GPUs (Adreno)
 

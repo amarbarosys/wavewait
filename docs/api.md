@@ -131,15 +131,19 @@ Blocked. Prints a message and exits 2.
 
 | command | one line | exit | output files |
 |---|---|---|---|
-| `tools/att-capture.sh RUNDIR -- CMD [ARGS...]` | a guarded `rocprofv3 --att` capture of CMD: buffer cap, hang watcher, timeout | 0 ok; 1 `FAIL att: ...`; 2 usage | `RUNDIR` (new or empty) and `RUNDIR.log` |
+| `tools/att-capture.sh RUNDIR -- CMD [ARGS...]` | a guarded `rocprofv3 --att` capture of CMD: buffer cap, hang watcher, timeout, and a verdict from `wavewait app RUNDIR` (`att: K of N dispatches have waves on CU 3; none: ...`, or `FAIL att: N dispatches, 0 with a wave on CU 3` when the grid never reached it) | 0 ok; 1 `FAIL att: ...`; 2 usage | `RUNDIR` (new or empty) and `RUNDIR.log` |
+| `tools/att-warm.sh RUNDIR -- CMD [ARGS...]` | the hottest kernel of CMD (`ATT_KERNEL` picks another) captured at its middle iteration, so it runs warm: pass 1 `rocprofv3 --kernel-trace` + `wavewait rank`, pass 2 `att-capture.sh` with `--kernel-iteration-range [mid-mid]`; one gpu-wait job; prints `warm: KERNEL iteration MID of N` | 0 ok; 1 `FAIL warm: ...` or `FAIL att: ...`; 2 usage | `RUNDIR`, `RUNDIR.rank` (kernel trace), `RUNDIR.rank.log` |
+| `tools/check-live-gpu.sh [saxpy\|empty\|probes\|warm ...]` | the GPU side on this machine: a saxpy capture against AMD's decoder, a grid-1 `run_hsaco` refused, the 14 probes launched by their headers, a warm capture against the kernel trace; one PASS or FAIL line per step and per probe | 0 every step passed; 1 any `FAIL`; 0 `PENDING` (`LIVE_GPU=0` or `doctor.sh` fails: not a pass) | `.work/live-gpu/` |
 | `tools/from-att.sh RUNDIR OUT [CODE_OBJECT_ID]` | turn an ATT run into a capture dir; code object id defaults to 2 | 0 ok; 1 `FAIL att` or `FAIL code object` | `OUT/blob_N.bin`, `OUT/pcmap.tsv` |
 | `tools/run_hsaco KERNEL.hsaco SYMBOL GRID BLOCK [BYTES\|iN ...]` | launch one kernel of a gfx1100 code object through HIP. `GRID` and `BLOCK` are `x[,y[,z]]`; a number is a device buffer of that many bytes (filled with 1.0f); `iN` is an int32 value | 0 ok; 1 `FAIL ...`; 2 usage | none (prints the first 4 floats of each buffer) |
-| `scripts/ww-phone DEV OUT K.cl [N] [MB]` | record an OpenCL kernel's GPU counters on an attached phone (`oneplus`, `xiaomi`, `flip`, `samsung`) over adb, no root; `K.GEN.cl` and `K.adreno.cl` / `K.mali.cl` next to `K.cl` win on that GPU | 0 ok; 1 `FAIL ...`; 2 usage | `OUT/` |
+| `scripts/ww-phone DEV OUT K.cl [N] [MB]` | record an OpenCL kernel's GPU counters on an attached phone over adb, no root; `DEV` is `oneplus`, `xiaomi`, `flip`, `samsung` or any adb serial (an Adreno 6xx to 8xx or Mali phone: `FAIL device: ... no Adreno or Mali counter path` otherwise; `WW_RESOLVE_ONLY=1` prints serial, psn, gen and lock and stops); `K.GEN.cl` and `K.adreno.cl` / `K.mali.cl` next to `K.cl` win on that GPU | 0 ok; 1 `FAIL ...`; 2 usage | `OUT/` |
 | `scripts/ww-phone-race DEV OUT ROUNDS ARMS.tsv` | kernel variants interleaved per round: best and median us, checksum, instructions | 0 ok; 1 `FAIL ...` | `OUT/race.tsv` |
 | `scripts/ww-phone-ab OUT ARMS [ROUNDS] [SUS]` | A/B of kernels where no counter is readable (`DEV=xiaomi\|flip`): GPU event time, checksum, output hash, optional sustained run with battery W | 0 ok; 1 `FAIL ...` | `OUT/` |
-| `scripts/ww-phone-sustain DEV OUT K.cl [SECS] [N] -- ARGS` | a 60 s run: runs/s first against last 10 s, battery W, mJ per run | 0 ok; 1 `FAIL ...` | `OUT/` |
+| `scripts/ww-phone-sustain DEV OUT K.cl [SECS] [N] -- ARGS` | a 60 s run: runs/s first against last 10 s, battery W, mJ per run (`DEV` as `ww-phone`; the PMIC zones are the OnePlus ones) | 0 ok; 1 `FAIL ...` | `OUT/` |
 | `scripts/ww-perfetto DEV OUT K.cl` · `scripts/ww-ablate DEV OUT K.cl` | vendor GPU counters under Perfetto; per-line cost by re-recording with each body line removed | 0 ok; 1 `FAIL ...` | `OUT/` |
-| `scripts/check-live-phone.sh [oneplus\|samsung\|xiaomi\|flip] [freeze]` | re-record the probes on an attached phone and check each top cause; `PENDING` when no phone is attached | 0 pass; 1 `FAIL ...` | `.work/` |
+| `scripts/check-live-phone.sh [DEV] [freeze]` | re-record the probes on an attached phone (`DEV` a nickname or an adb serial; the probe set follows the GPU family: a6xx and Mali record and assert causes, a7xx and a8xx run only) and check each top cause; `PENDING` when no usable entry is attached |
+| `scripts/ww-adb` | sourced by the phone scripts: `ww_resolve DEV` (only entries in state `device`, merged by `ro.serialno`, USB first), `ww_lock` (`~/.cache/corewait/phone-<ro.serialno>.lock`, `WW_LOCK_DIR` moves it), `ww_adb`, `ww_host` | n/a | none |
+| `checks/capture.sh` | CPU only: the capture verdict, `att-warm.sh` and the phone resolver and locks, against a stub adb (`fixtures/phone-dev`) and fake rocprofv3 programs; `SCRIPTS=DIR TOOLS=DIR` points it at another tree | 0 ok; 1 any `FAIL` | `.work/capture-check` | 0 pass; 1 `FAIL ...` | `.work/` |
 | `tools/doctor.sh` | one line per need: binary built, `llvm-objdump`, `rocprofv3`, decoder library, `/dev/kfd`, a gfx1100 GPU | 0 all ok; 1 any `FAIL` | none |
 | `tools/att-audit.sh RUNDIR...` | re-walk ATT runs and compare each dispatch with AMD's decoder (`OLD=path` adds an older binary's cycles) | 0 ok; 1 any failure | none |
 | `tools/perf-receipt.sh RUNDIR...` | wall time and peak RSS of `app` per run dir | 0 ok; 1 no binary | none |
@@ -151,4 +155,6 @@ Blocked. Prints a message and exits 2.
 `att-capture.sh` environment: `ATT_CU` (default 3), `ATT_SE_MASK` (0x1), `ATT_DECODER_DIR`, `ATT_BUFFER` (bytes;
 above 256 MB needs `ATT_BUFFER_OK=1`), `ATT_TIMEOUT` (300 s), `ATT_KERNEL` (a kernel-name regex), `ATT_ROCPROF`,
 `ATT_EXTRA` (more rocprofv3 flags), `ATT_SLIM=1` (delete AMD's decoded per-wave JSON after the capture),
-`ATT_NO_GPU_WAIT` (skip the `gpu-wait` wrapper).
+`ATT_NO_GPU_WAIT` (skip the `gpu-wait` wrapper), `ATT_MEM` (GB of RAM reserved on the gpu-wait job, default 8), `ATT_VERDICT=0`
+(no verdict from `wavewait app` after the capture), `WAVEWAIT` (the binary the verdict and `att-warm.sh` run). `att-warm.sh` takes the same
+variables; `ATT_EXTRA` goes to both of its passes.

@@ -23,6 +23,10 @@ build/wavewait rank .work/pt/rank --top 10
 ATT_SLIM=1 ATT_KERNEL=Cijk_Ailk ATT_EXTRA="--preload librocprofiler-sdk.so --kernel-iteration-range [750-750]" \
     tools/att-capture.sh $PWD/.work/pt/warm -- $PY $JOB
 
+# 1 and 2 in one command (one gpu-wait job): rank into .work/pt/warm.rank, pick the top kernel (ATT_KERNEL picks another one),
+# capture its middle iteration; prints `warm: KERNEL iteration MID of N`. A kernel with one dispatch gets a WARN and the cold capture.
+ATT_SLIM=1 ATT_KERNEL=Cijk_Ailk ATT_EXTRA="--preload librocprofiler-sdk.so" tools/att-warm.sh $PWD/.work/pt/warm -- $PY $JOB
+
 # 3. walk it
 build/wavewait app .work/pt/warm                                # the row: cycles, waves, cause, open, mism, dispatch
 build/wavewait app .work/pt/warm --dispatch N --causes --top 10

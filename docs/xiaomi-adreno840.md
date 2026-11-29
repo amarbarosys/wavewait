@@ -59,4 +59,6 @@ interleaved set.
 - A timing run right after the build sees idle GPU clocks (s8 173 us, 143 us after 1 s): `ww-phone-ab` drops the
   first second.
 - The wireless serial is `adb-6d344501-...._adb-tls-connect._tcp`; it vanishes for a moment when the cable goes
-  back in, and a run in flight dies with it.
+  back in, and a run in flight dies with it. The scripts no longer depend on it: `scripts/ww-adb` merges the wireless
+  entries (and the USB one) by `ro.serialno` (here `6d344501`) and holds one lock, `phone-6d344501.lock`; `DEV` may be
+  `xiaomi`, that `ro.serialno` or any of the adb serials.

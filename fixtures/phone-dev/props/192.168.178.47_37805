@@ -1,0 +1,5 @@
+psn=6d344501
+plat=canoe
+model=25128PNA1C
+node=/dev/kgsl-3d0
+gpu_model=Adreno840v1

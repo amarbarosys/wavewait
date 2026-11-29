@@ -4,8 +4,8 @@
 # Each run is one `wwk run K N 1 k.bin empty.list ARGS chk` (no KGSL counter reserved), one adb call under timeout 90.
 # Prints per arm: best and median us/run (OpenCL event gpu_us / N), runs, checksum(s) seen, and from the listing
 # (build/wwdis) the instruction count and the highest full register. Rows: OUT/race.tsv.
-# Env: LOCK_ID (lock name, default the adb serial: set the USB serial when the phone is on wireless adb, so both
-# transports share one lock), WW_REMOTE (device dir, default /data/local/tmp/ww), LOCK_WAIT (s, default 900), COOL (millidegrees: wait before
+# DEV: a nickname (oneplus xiaomi flip) or any adb serial (scripts/ww-adb: USB before wireless, one lock per phone).
+# Env: LOCK_ID (one more lock to hold, for a peer that locks by another name), WW_REMOTE (device dir, default /data/local/tmp/ww), LOCK_WAIT (s, default 900), COOL (millidegrees: wait before
 # every run until the GPU zone is at or under it, at most COOL_MAX s, default 240; the start temperature is column 5
 # of race.tsv), ROUNDS_TABLE=1 (print us per round and arm). On a phone whose GPU clocks idle
 # between processes (a7xx, a8xx) add `warm=1` to the arm's args: 1 s of batches before the timed window.
@@ -13,18 +13,19 @@ set -euo pipefail
 [ $# -ge 4 ] || { echo "FAIL args: ww-phone-race DEV OUT ROUNDS ARMS.tsv" >&2; exit 2; }
 dev=$1 out=$2 rounds=$3 arms=$4
 here=$(cd "$(dirname "$0")/.." && pwd)
-case $dev in oneplus) model=HD1913 gid=640 zone=gpuss-0-usr ;; xiaomi) model=25128PNA1C gid=840 zone=gpuss-0 ;; flip) model=SM_F721B gid=730 zone=gpuss-0 ;; *) echo "FAIL device: '$dev'" >&2; exit 2 ;; esac
-[ -z "${WW_CONNECT:-}" ] || timeout 10 adb connect "$WW_CONNECT" > /dev/null 2>&1 || true  # WW_CONNECT=IP:PORT: a phone on wireless adb
-serial=; for _ in 1 2 3 4; do serial=$(timeout 20 adb devices -l 2>/dev/null | awk -v m="model:$model" '$0 ~ m && $2 == "device" {print $1; exit}' || true); [ -n "$serial" ] && break; sleep 4; done  # another lane restarts the adb server: the phone is back a few seconds later
-[ -n "$serial" ] || { echo "FAIL adb: $dev not attached" >&2; exit 1; }
+. "$here/scripts/ww-adb"
+# DEV: a nickname (oneplus xiaomi flip) or any adb serial of an Adreno phone. WW_CONNECT=IP:PORT: a phone on wireless adb. A listing without
+# the phone is retried (another lane restarts the adb server: the phone is back a few seconds later).
+WW_ADB_TRIES=${WW_ADB_TRIES:-4} ww_resolve "$dev" || exit 1
+serial=$WW_SERIAL gid=$WW_GPU_ID zone=$([ "$WW_GEN" = a6xx ] && echo gpuss-0-usr || echo gpuss-0)
 ndk=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
 [ "$here/build/wwk" -nt "$here/tools/wwk.c" ] || (cd "$here" && "$ndk" -O2 -Wall -I "${KGSL_H:-$here/assets/adreno}" tools/wwk.c -o build/wwk -ldl) || { echo "FAIL build: wwk" >&2; exit 1; }
-A() { timeout "$1" adb -s "$serial" "${@:2}" 9>&-; }  # 9>&-: an adb call that has to start the adb server would hand it the phone lock for good
-W() { case $serial in *:*) timeout 10 adb connect "$serial" > /dev/null 2>&1 9>&- || true ;; esac  # a wireless transport does not survive an adb server restart
-  timeout 40 adb -s "$serial" wait-for-device 9>&- 2>/dev/null || true; }  # another lane's tooling restarts the adb server: wait until the phone is back before a run
-mkdir -p "$out" ~/.cache/corewait; exec 9> ~/.cache/corewait/phone-"${LOCK_ID:-$serial}".lock; flock -w "${LOCK_WAIT:-900}" 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+A() { ww_adb "$@"; }  # the lock fds are closed in every adb call: an adb call that has to start the adb server would hand it the phone lock for good
+W() { case $serial in *:*) ww_host 10 adb connect "$serial" > /dev/null 2>&1 || true ;; esac  # a wireless transport does not survive an adb server restart
+  ww_adb 40 wait-for-device 2>/dev/null || true; }  # another lane's tooling restarts the adb server: wait until the phone is back before a run
+mkdir -p "$out"; ww_lock || exit 1  # phone-<ro.serialno>.lock (LOCK_ID: one more lock held, as before)
 t=${WW_REMOTE:-/data/local/tmp/ww}; : > "$out/race.tsv"; : > "$out/listing.tsv"
-note() { command -v phone-notify >/dev/null && timeout 30 phone-notify "$serial" wavewait "$1" wavewait >/dev/null 2>&1 9>&- || true; }  # tell the person holding the phone
+note() { command -v phone-notify >/dev/null && ww_host 30 phone-notify "$serial" wavewait "$1" wavewait >/dev/null 2>&1 || true; }  # tell the person holding the phone
 note "GPU timing race running on this phone: please leave it alone"; trap 'note "GPU timing race done"' EXIT
 W; A 20 shell "mkdir -p $t; : > $t/empty.list" && A 30 push "$here/build/wwk" $t/wwk >/dev/null
 zp=$(A 20 shell "for z in /sys/class/thermal/thermal_zone*; do [ \"\$(cat \$z/type 2>/dev/null)\" = $zone ] && echo \$z/temp; done; true" | tr -d '\r' | head -1)

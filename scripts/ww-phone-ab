@@ -26,27 +26,30 @@
 # takes mV from `dumpsys battery`. Not `current now:` of dumpsys: that value is refreshed about every 30 s (2 or 3
 # distinct readings in a 40 s run; two passes were void). Device dir /data/local/tmp/fa.
 # Device side runs detached and is polled: every adb call stays under `timeout 90` (docs/DEVICES.md, Safety rules).
+# DEV: xiaomi, flip, or any adb serial of an a7xx or a8xx phone (scripts/ww-adb: USB before wireless, one lock per phone).
 set -euo pipefail
 [ $# -ge 2 ] || { echo "FAIL args: ww-phone-ab OUT ARMS [ROUNDS=5] [SUS=0]" >&2; exit 2; }
 out=$1 arms=$2 rounds=${3:-5} sus=${4:-0}; here=$(cd "$(dirname "$0")/.." && pwd); dev=${DEV:-xiaomi}
-case $dev in
-  xiaomi) model=25128PNA1C t=/data/local/tmp/xk eroute=zones coolt=${COOLT:-0} lockid= ;;
-  flip)   model=SM_F721B t=/data/local/tmp/fa eroute=props coolt=${COOLT:-38000} lockid=${FLIP_SERIAL:-} ;;  # FLIP_SERIAL: the USB serial, so USB and wireless adb share one lock
-  *) echo "FAIL device: '$dev' (xiaomi flip)" >&2; exit 2 ;;
-esac
+. "$here/scripts/ww-adb"
+lockid=${FLIP_SERIAL:-}  # the phone's ro.serialno: names its mdns entry (cable out) and is one more lock held; USB and wireless share phone-<ro.serialno>.lock anyway
 # cable out: the wireless transport is lost at every adb server restart and its port rotates: take it from mdns
 wifi() { local m; m=$(timeout 10 adb mdns services 2> /dev/null | awk -v s="adb-$lockid" '$1 ~ s && /_adb-tls-connect/ {a = $NF} END {print a}'); [ -z "$m" ] || timeout 15 adb connect "$m" > /dev/null 2>&1 || true; }
-[ -z "$lockid" ] || timeout 10 adb devices -l | grep -q "model:$model" || wifi
-serial=$(timeout 10 adb devices -l | awk -v m="model:$model" '$0 ~ m && $2 == "device" {print $1; exit}')
-[ -n "$serial" ] || { echo "FAIL adb: $dev ($model) not attached" >&2; exit 1; }
+[ -z "$lockid" ] || WW_QUIET=1 WW_ADB_TRIES=1 ww_resolve "$dev" || wifi
+ww_resolve "$dev" || exit 1  # DEV: a nickname (xiaomi flip) or any adb serial of an a7xx or a8xx phone
+serial=$WW_SERIAL
+case $WW_GEN in
+  a8xx) t=/data/local/tmp/xk eroute=zones coolt=${COOLT:-0} ;;
+  a7xx) t=/data/local/tmp/fa eroute=props coolt=${COOLT:-38000} ;;
+  *) echo "FAIL device: '$dev' is $WW_GEN: ww-phone-ab races phones whose counters are closed (a7xx a8xx: xiaomi flip)" >&2; exit 2 ;;
+esac
 ndk=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
 [ "$here/build/wws" -nt "$here/tools/wws.c" ] || (cd "$here" && "$ndk" -O2 -I assets/adreno tools/wws.c -o build/wws -ldl) || { echo "FAIL build: wws" >&2; exit 1; }
-mkdir -p "$out" ~/.cache/corewait
-exec 9> ~/.cache/corewait/phone-"${lockid:-${serial%%._adb*}}".lock; flock -w 600 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+mkdir -p "$out"
+LOCK_WAIT=${LOCK_WAIT:-600} ww_lock || exit 1
 exec 8> /dev/null; [ -z "${PEER_LOCK:-}" ] || { exec 8> "$PEER_LOCK"; flock -o -w 600 8 || { echo "FAIL lock: $dev busy (PEER_LOCK)" >&2; exit 1; }; }  # PEER_LOCK: a lock file another tool holds while it uses the same phone
 # a restarted adb server must not inherit the phone lock; one retry: something on this host restarts the server
-W() { case $serial in *:*) timeout 15 adb connect "$serial" > /dev/null 2>&1 9>&- 8>&- || true ;; esac; }  # wireless: reconnect before every call
-A() { W; timeout "$1" adb -s "$serial" "${@:2}" 9>&- 8>&- || { sleep 4; W; timeout "$1" adb -s "$serial" "${@:2}" 9>&- 8>&-; }; }
+W() { case $serial in *:*) ww_host 15 adb connect "$serial" > /dev/null 2>&1 || true ;; esac; }  # wireless: reconnect before every call
+A() { W; ww_adb "$@" || { sleep 4; W; ww_adb "$@"; }; }
 cat > "$out/sus.sh" <<'E'
 name=$1 secs=$2 n=$3 cool=$4 k=$5; shift 5; rm -f $name.done; : > $name.z
 z() { for d in /sys/class/thermal/thermal_zone*; do read y < $d/type; [ "$y" = "$1" ] && { echo $d/temp; return; }; done; }

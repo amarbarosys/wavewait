@@ -1,0 +1,5 @@
+psn=ce56368f
+plat=msmnile
+model=HD1913
+node=/dev/kgsl-3d0
+gpu_model=Adreno640v2

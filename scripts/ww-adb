@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# scripts/ww-adb: sourced by the phone scripts (ww-phone, ww-perfetto, ww-phone-race, ww-phone-ab, ww-phone-sustain, check-live-phone.sh).
+#   ww_resolve DEV   DEV = oneplus | xiaomi | flip | samsung, or any adb serial, ro.serialno or model string. Sets WW_SERIAL (the adb
+#                    serial to use), WW_PSN (ro.serialno), WW_MODEL, WW_NICK (nickname of a known model), WW_GEN (a6xx a7xx a8xx mali), WW_GPU_ID,
+#                    WW_LOCK (the phone lock path).
+#                    Only entries of `adb devices -l` in state `device` count; entries of one phone (USB, wireless, two wireless
+#                    transports) are merged by getprop ro.serialno and USB wins. Returns 1 on FAIL (4: no usable entry, so
+#                    check-live-phone.sh can say PENDING); WW_QUIET=1 keeps the message in WW_ERR. WW_RESOLVE_ONLY=1: prints
+#                    serial, psn, gen and lock, then exits 0 before anything is pushed.
+#                    Outside the four nicknames the generation comes from getprop and /dev/kgsl-3d0 (gpu_model, else the platform) or /dev/mali0;
+#                    neither node = `FAIL device: SERIAL has no Adreno or Mali counter path`.
+#   ww_lock          holds ~/.cache/corewait/phone-<ro.serialno>.lock (WW_LOCK_DIR overrides the dir) and, so that scripts that lock
+#                    by adb serial still exclude, the lock of every adb serial of that phone, LOCK_ID and FLIP_SERIAL. Waits LOCK_WAIT s (900).
+#   ww_adb SECS ARGS adb -s WW_SERIAL ARGS under host timeout, the lock fds closed (a restarted adb server must not keep the lock)
+#   ww_host SECS CMD any other host command under timeout with the lock fds closed
+# Env: WW_ADB_TRIES (2: a listing without the phone is tried again after 4 s, another lane may restart the adb server), WW_CONNECT=IP:PORT.
+# Safety rules of docs/DEVICES.md: every adb call runs under timeout; this file reads sysfs, it never writes to it.
+
+ww_nick() {  # NICKNAME or MODEL -> WW_MODEL WW_GEN WW_GPU_ID, 1 when it is neither
+  case ${1//-/_} in
+    oneplus | HD1913) WW_NICK=oneplus WW_MODEL=HD1913 WW_GEN=a6xx WW_GPU_ID=640 ;;
+    xiaomi | 25128PNA1C) WW_NICK=xiaomi WW_MODEL=25128PNA1C WW_GEN=a8xx WW_GPU_ID=840 ;;
+    flip | SM_F721B) WW_NICK=flip WW_MODEL=SM-F721B WW_GEN=a7xx WW_GPU_ID=730 ;;  # Galaxy Z Flip4, Adreno 730
+    samsung | SM_A217F) WW_NICK=samsung WW_MODEL=SM-A217F WW_GEN=mali WW_GPU_ID=0 ;;  # Galaxy A21s, Exynos 850, Mali Bifrost: tools/wwm.cpp
+    *) return 1 ;;
+  esac
+}
+
+ww_adb() { local t=$1; shift; timeout "$t" adb -s "$WW_SERIAL" "$@" 9>&- 8>&- 7>&- 6>&- 5>&- 4>&-; }
+ww_host() { local t=$1; shift; timeout "$t" "$@" 9>&- 8>&- 7>&- 6>&- 5>&- 4>&-; }
+
+ww_wireless() { case $1 in *:* | adb-* | *._adb*) return 0 ;; esac; return 1; }
+
+ww_props() {  # SERIAL: getprop only, cached in WW_PROPS[SERIAL] (psn, plat, model lines)
+  [ -n "${WW_PROPS[$1]+x}" ] && return 0
+  WW_PROPS[$1]=$(timeout 15 adb -s "$1" shell 'echo psn=$(getprop ro.serialno); echo plat=$(getprop ro.board.platform); echo model=$(getprop ro.product.model)' 2> /dev/null < /dev/null | tr -d '\r' || true)
+}
+ww_nodes() {  # SERIAL: a phone outside the table: which GPU node it has and what the Adreno calls itself (reads only)
+  WW_PROPS[$1]+=$'\n'$(timeout 15 adb -s "$1" shell 'for n in /dev/kgsl-3d0 /dev/mali0; do test -e $n && echo node=$n; done; echo gpu_model=$(cat /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null); true' 2> /dev/null < /dev/null | tr -d '\r' || true)
+}
+ww_prop() { awk -F= -v k="$2" '$1 == k {sub(/^[^=]*=/, ""); print; exit}' <<<"${WW_PROPS[$1]}"; }
+
+ww_err() { WW_ERR=$1; [ "${WW_QUIET:-}" = 1 ] || echo "$1" >&2; return "${2:-1}"; }
+
+ww_resolve() {
+  local dev=$1 key mkey try list seeds usable states s st m psn_t model_t sibs c ps nick= plat gm node
+  declare -gA WW_PROPS=()
+  WW_DEV=$dev WW_NICK= WW_ERR= WW_SERIAL= WW_PSN= WW_MODEL= WW_GEN= WW_GPU_ID=0 WW_LOCK= WW_ALIASES=()
+  if ww_nick "$dev"; then nick=$dev; mkey=${WW_MODEL//-/_}; else mkey=${dev//-/_}; fi
+  [ -z "${WW_CONNECT:-}" ] || timeout 10 adb connect "$WW_CONNECT" > /dev/null 2>&1 || true  # a phone on wireless adb
+  for ((try = 1; try <= ${WW_ADB_TRIES:-2}; try++)); do
+    list=$(timeout 20 adb devices -l 2> /dev/null < /dev/null | awk 'NR > 1 && NF >= 2 {m = ""; st = $2; for (i = 3; i <= NF; i++) { if ($i ~ /^model:/) m = substr($i, 7); if (st == "no" && $i == "permissions") st = "no permissions" } print $1 "\t" st "\t" m}' || true)
+    # entries named by DEV: its serial, or its model (nickname or model string)
+    seeds=$(awk -F'\t' -v d="$dev" -v m="$mkey" '$1 == d || ($3 != "" && $3 == m)' <<<"$list")
+    usable=$(awk -F'\t' '$2 == "device"' <<<"$seeds")
+    [ -z "$usable" ] || break
+    [ -z "$seeds" ] || break  # listed but not usable: the state will not change in 4 s (offline, unauthorized)
+    [ "$try" -ge "${WW_ADB_TRIES:-2}" ] || sleep 4
+  done
+  if [ -z "$usable" ] && [ -z "$seeds" ]; then  # DEV may be a ro.serialno whose only transport has another adb serial
+    while IFS=$'\t' read -r s st m; do
+      [ "$st" = device ] || continue
+      ww_props "$s"; [ "$(ww_prop "$s" psn)" != "$dev" ] || usable+="$s"$'\t'"$st"$'\t'"$m"$'\n'
+    done <<<"$list"
+    usable=${usable%$'\n'}
+  fi
+  if [ -z "$usable" ]; then
+    if [ -n "$seeds" ]; then
+      states=$(awk -F'\t' '{printf "%s%s %s", (n++ ? ", " : ""), $1, $2}' <<<"$seeds")
+      ww_err "FAIL adb: $dev$([ -z "$nick" ] || echo " ($WW_MODEL)") is not in state device ($states): replug the cable or accept the debugging prompt" 4
+    else
+      ww_err "FAIL adb: $dev$([ -z "$nick" ] || echo " ($WW_MODEL)") not attached (no entry in adb devices -l; wireless debugging resets on reboot)" 4
+    fi
+    return $?
+  fi
+  # the phone: the psn of the first usable entry (USB first); its entries: every usable entry of that model with that psn
+  usable=$(awk -F'\t' 'function w(s) { return s ~ /:/ || s ~ /^adb-/ || s ~ /_adb/ } {print (w($1) ? 1 : 0) "\t" $0}' <<<"$usable" | sort -s -k1,1n | cut -f2-)
+  IFS=$'\t' read -r s st model_t <<<"$(head -n 1 <<<"$usable")"
+  ww_props "$s"; psn_t=$(ww_prop "$s" psn); [ -n "$psn_t" ] || psn_t=$s
+  sibs=$(awk -F'\t' -v m="$model_t" '$2 == "device" && $3 == m {print $1}' <<<"$list")
+  WW_SERIAL=
+  for c in $sibs; do
+    ww_props "$c"; ps=$(ww_prop "$c" psn); [ -n "$ps" ] || ps=$c
+    [ "$ps" = "$psn_t" ] || continue
+    WW_ALIASES+=("$c")
+  done
+  [ ${#WW_ALIASES[@]} -gt 0 ] || WW_ALIASES=("$s")
+  for c in "${WW_ALIASES[@]}"; do ww_wireless "$c" || { WW_SERIAL=$c; break; }; done  # USB wins
+  [ -n "$WW_SERIAL" ] || WW_SERIAL=${WW_ALIASES[0]}
+  WW_PSN=$psn_t
+  WW_LOCK=${WW_LOCK_DIR:-$HOME/.cache/corewait}/phone-$WW_PSN.lock
+  # model and generation: the table for the four known models, else the phone's own answer
+  model_t=${model_t:-$(ww_prop "$WW_SERIAL" model)}
+  if ww_nick "$model_t" || ww_nick "$(ww_prop "$WW_SERIAL" model)"; then :
+  else
+    WW_MODEL=$(ww_prop "$WW_SERIAL" model); WW_MODEL=${WW_MODEL:-$model_t}; ww_nodes "$WW_SERIAL"; node=$(ww_prop "$WW_SERIAL" node)
+    case $node in
+      *kgsl-3d0*)
+        gm=$(ww_prop "$WW_SERIAL" gpu_model); plat=$(ww_prop "$WW_SERIAL" plat)
+        if [[ $gm =~ [Aa]dreno([0-9])([0-9][0-9]) ]]; then WW_GPU_ID=${BASH_REMATCH[1]}${BASH_REMATCH[2]}; WW_GEN=a${BASH_REMATCH[1]}xx
+        else
+          case $plat in  # gpu_model unreadable: the platform names the generation (the GPU id stays 0)
+            msmnile | kona | lahaina | sm8150 | sm8250 | sm8350 | sm7250 | lito | atoll | trinket | bengal | holi) WW_GEN=a6xx ;;
+            taro | kalama | pineapple | crow | diwali | cape | parrot | sm8450 | sm8550 | sm8650) WW_GEN=a7xx ;;
+            sun | canoe | sm8750 | sm8850) WW_GEN=a8xx ;;
+            *) ww_err "FAIL device: $WW_SERIAL has /dev/kgsl-3d0 but its Adreno generation is unknown (gpu_model '$gm', platform '$plat'; docs/DEVICES.md)"; return 1 ;;
+          esac
+        fi
+        case $WW_GEN in a6xx | a7xx | a8xx) ;; *) ww_err "FAIL device: $WW_SERIAL is Adreno ${WW_GPU_ID}: wavewait reads Adreno 6xx to 8xx only (docs/DEVICES.md)"; return 1 ;; esac ;;
+      *mali0*) WW_GEN=mali WW_GPU_ID=0 ;;
+      *) ww_err "FAIL device: $WW_SERIAL has no Adreno or Mali counter path (no /dev/kgsl-3d0, no /dev/mali0; docs/DEVICES.md)"; return 1 ;;
+    esac
+  fi
+  if [ "${WW_RESOLVE_ONLY:-}" = 1 ]; then printf 'serial\t%s\npsn\t%s\ngen\t%s\nlock\t%s\n' "$WW_SERIAL" "$WW_PSN" "$WW_GEN" "$WW_LOCK"; exit 0; fi
+  return 0
+}
+
+ww_lock() {
+  local d=${WW_LOCK_DIR:-$HOME/.cache/corewait} names=() n x i=0 fds=(9 7 6 5 4) f
+  mkdir -p "$d"
+  for n in "$WW_PSN" "${WW_ALIASES[@]}" "${WW_ALIASES[@]%%._adb*}" ${LOCK_ID:+"$LOCK_ID"} ${FLIP_SERIAL:+"$FLIP_SERIAL"}; do
+    for x in "${names[@]}"; do [ "$x" != "$n" ] || continue 2; done
+    names+=("$n")
+  done
+  # sorted: two processes that want the same phone take its locks in the same order
+  while IFS= read -r n; do
+    [ "$i" -lt "${#fds[@]}" ] || break
+    f=${fds[$i]}; i=$((i + 1))
+    eval "exec $f> \"\$d/phone-\$n.lock\""
+    flock -o -w "${LOCK_WAIT:-900}" "$f" || { echo "FAIL lock: ${WW_DEV:-the phone} busy (phone-$n.lock)" >&2; return 1; }
+  done < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
+}

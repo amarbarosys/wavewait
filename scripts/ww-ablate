@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ww-ablate DEV OUT K.cl [N] [MB] [-- WWK_ARGS]: per-line cost by ablation. Records K.cl once, then once per body
+# ww-ablate DEV OUT K.cl [N] [MB] [-- WWK_ARGS]: per-line cost by ablation (DEV as ww-phone: a nickname or an adb serial). Records K.cl once, then once per body
 # line with that line removed (a `;`-terminated statement inside a braced block, declarations kept), and prints
 # per line: busy cycles and each cause's cycles/us change against the full kernel. A variant that does not
 # build or run is listed as `skip`. A declaration keeps its name and gets value 0 (its load or math is gone).
@@ -12,6 +12,7 @@ dev=$1 out=$2 k=$3; shift 3
 here=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 "$here/scripts/ww-phone" "$dev" "$out/base" "$k" "$@" > "$out/base.log" 2>&1 || { echo "FAIL ablate: base run ($(tail -1 "$out/base.log"))" >&2; exit 1; }
+[ "${WW_RESOLVE_ONLY:-}" != 1 ] || { cat "$out/base.log"; exit 0; }  # DEV (a nickname or an adb serial) is resolved by scripts/ww-phone
 ni() { grep -o '^listing[[:space:]]*[0-9]*' "$1/run.txt" 2>/dev/null | grep -o '[0-9]*$' || echo 0; }  # instructions
 nb=$(ni "$out/base")
 printf 'line\tcycles%%\tinstr\tdiff (cause old -> new cycles/us)\tsource\n'

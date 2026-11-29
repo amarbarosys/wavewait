@@ -38,4 +38,19 @@
   `probes/golden/` in `check.sh`. `tools/from-att.sh` builds the pc map with `tools/pcmap.awk`. UNVERIFIED on the GPU: `run_hsaco`
   and the probes were built and checked on the CPU only; the first run is `tools/att-capture.sh .work/att/bank -- tools/run_hsaco
   build/probes/bank.hsaco bank 192 32 128` (waves of several workgroups may share CU 3 and perturb a single-wave probe).
+  [Closed on 2026-11-29 for `run_hsaco` and 13 of the 14 probes; `hunt_nop_sleep` stays UNVERIFIED: see the entry of that date.]
 - 2026-11-12: a kernel that calls a non-inlined device function walks (baro-miner quantus_search -> permute, 221 KB): the code.json label row is found wherever it sits, `s_swappc_b64` is a jump to the pc its sgpr pair holds, lost walks show their mismatches. `--causes` prints `cycles by function`. Full capture: 802869089 cycles, 35007120 issues = AMD - 1 per wave. Fixture `fixtures/app_call` (1 wave, cut by `tools/att-trim.sh`). Rules: `docs/rules.md`.
+- 2026-11-29 (live GPU, `tools/check-live-gpu.sh`, gfx1100, ROCm 7.2.4): `run_hsaco` and the probes ran on the GPU for the first time since they were
+  rewritten. Steps: `saxpy` PASS (`PASS saxpy: 28 rows, mism 0, oracle ok`; 8 waves on CU 3, AMD's per-wave and per-pc checks agree),
+  `empty` PASS (a grid-1 `run_hsaco` of a hipcc code object traces nothing: `wavewait app` lists saxpy and the fill kernel at 0 waves, and
+  `att-capture.sh` now ends in `FAIL att: 2 dispatches, 0 with a wave on CU 3`; before it printed `att: 2 traces ... (0%)` and exited 0),
+  `warm` PASS on three runs (`warm: saxpy iteration 1000 of 2000`, the traced dispatch is the 1000th saxpy of the kernel trace; cold 46435 and
+  35327 cycles against warm 38910 and 34892). `probes`, per probe (every probe launched by the line in its own header, 192 workgroups, CU 3):
+  `PASS probe bank: waves 1`, `barrier: waves 4`, `gap_bank: 1`, `gap_exec0: 1`, `gap_loop: 1`, `gap_trans: 1`, `gap_wmma: 1` (2 on another run),
+  `hunt_ds_wide: 1`, `hunt_salu_valu: 1`, `icache_gemmlike: 1`, `icache: 1`, `lds_depth: 4`, `lds_mix: 4`, all mism 0, and
+  `FAIL probe hunt_nop_sleep`: in three captures AMD's decoder has the wave (SE0 CU3 SIMD3, 6 instructions) and `wavewait app` lists the
+  kernel at 0 waves (`wavewait app RUN --dispatch 2`: `FAIL trace: no instruction packets for the traced SIMD`, src/trace.mojo:641). A walk
+  defect of src/, not fixed here; capture `.work/live-gpu/probe-hunt_nop_sleep` (copy in `.work/p3/hunt_nop_sleep-capture`). So `run_hsaco`
+  and 13 of 14 probes are verified; `hunt_nop_sleep` stays UNVERIFIED. `gap_exec0` once had no wave on CU 3 in a capture and landed
+  in the next three: `check-live-gpu.sh` captures a probe up to 3 times when CU 3 got none. Under `rocprofv3 --kernel-trace` a
+  192 x 256 spin kernel of 1 s took 5 to 10 s (its workgroups did not all become resident); `examples/saxpy_loop.hip` uses 48 x 128.

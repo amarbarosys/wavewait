@@ -1,0 +1,4 @@
+psn=MALITEST0001
+plat=mt6768
+model=Test-M
+node=/dev/mali0

@@ -1,0 +1,5 @@
+psn=R5CTB2LHPDE
+plat=taro
+model=SM-F721B
+node=/dev/kgsl-3d0
+gpu_model=Adreno730v1

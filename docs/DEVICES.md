@@ -34,7 +34,9 @@ Probe kernels on oneplus (`examples/phone`):
 - xiaomi: turning the flag on (`/sys/class/kgsl/kgsl-3d0/perfcounter`, root:shell rw) power-cycles the GPU and
   rebooted the phone. Never write it by hand. With the flag at 0 neither path has data.
 - OpenCL `fma()` on Adreno 640 is emulated: 352 ms vs 1.95 ms for `mad()`.
-- Wireless debugging turns off on every reboot: the serial is found by model at run time.
+- Wireless debugging turns off on every reboot: the serial is found at run time by `scripts/ww-adb`. `DEV` is a nickname
+  or any adb serial, `ro.serialno` or model string; only entries in state `device` count (an `offline` or `unauthorized`
+  one ends in `FAIL adb:` naming the state), entries of one phone are merged by `ro.serialno`, USB before wireless.
 - xiaomi also has no `VK_KHR_performance_query` (`tools/wwv.c`): three routes closed without root.
 
 ## Cause map validation (oneplus, 2026-11-20)
@@ -241,6 +243,24 @@ the stick's CPU side is covered by `corewait` (simpleperf, Cortex-A55 events) an
 `libOpenCL.so` exists in `/vendor/lib`, so an OpenCL kernel could be timed with events (the `wwk` path), but that gives
 a duration, not stall causes, and is not wavewait's report. Reopen if a PowerVR-capable counter route appears without root.
 
+## Resolver and lock, live (2026-11-29)
+
+`scripts/ww-adb` on the phones attached that day, one phone at a time under its lock (the CPU side is `checks/capture.sh`):
+
+| call | result |
+|---|---|
+| `check-live-phone.sh oneplus` | `ok live: oneplus`: alu top alu, stream top mem, efu top efu, branch and fetch top alu (not asserted); busy cycles against the fixtures 4033513 -> 4032464, 2401037 -> 2399380, 5694320 -> 5692535 (0 %); gemv_best checksum -4153.16 |
+| `check-live-phone.sh ce56368f` (the serial) | `ok live: ce56368f`: the same top causes; 4033513 -> 4033427, 2401037 -> 2404022, 5694320 -> 5695700 (0 %); checksum -4153.16 |
+| `LOCK_WAIT=60 check-live-phone.sh xiaomi` | run-only, `ok live: xiaomi (run-only)`: two wireless entries (`192.168.178.47:37805`, `adb-6d344501-0IVHWk._adb-tls-connect._tcp`) resolve to one phone, psn 6d344501, lock `phone-6d344501.lock`; gemv_best.adreno.cl checksum -4153.16, best 443 us/run after 1 s of warm-up |
+| `WW_RESOLVE_ONLY=1 ww-phone flip ...` | serial `R5CTB2LHPDE` (USB; the wireless `192.168.178.63:43633` is attached too), psn R5CTB2LHPDE, gen a7xx, lock `phone-R5CTB2LHPDE.lock`; getprop only, no kernel (the tester lane uses this phone) |
+| `check-live-phone.sh samsung` | `PENDING`: SM-A217F is not attached, so Mali stays unverified |
+| `ww-phone 0123456789ABCDEF ...` | `FAIL device: 0123456789ABCDEF has no Adreno or Mali counter path`, exit 1 |
+
+The A70 (model A70, MT6580, Android 5.1, USB serial 0123456789ABCDEF): `getprop ro.board.platform` = `mt6580`, `ro.build.version.release` = `5.1`,
+`ls /dev/kgsl-3d0 /dev/mali0` = `No such file or directory` twice. No Adreno and no Mali: no counter path, not ported.
+`timeout 10 adb -s ce56368f shell pidof wwk` printed nothing after the runs. Before this, `~/.cache/corewait` held 13 `phone-*.lock`
+files for 5 phones (one per script key and transport).
+
 ## Safety rules
 
 Each cost a reboot or a hung phone. Every phone script follows them.
@@ -253,8 +273,14 @@ Each cost a reboot or a hung phone. Every phone script follows them.
 - The first run of a new probe goes on one phone only.
 - Valid countables come from Mesa's `aNxx_perfcntrs.xml` (`assets/adreno/`), not from KGSL QUERY (it lists countables in use).
 - KGSL READ takes at most 100 counters per call (more is EINVAL).
-- One run per phone at a time: the scripts hold `~/.cache/corewait/phone-SERIAL.lock`, and every adb call closes that lock
-  fd (`9>&-`) so a restarted adb server cannot keep it.
+- One run per phone at a time: the scripts hold `~/.cache/corewait/phone-<ro.serialno>.lock` (one per phone, whichever
+  transport: `scripts/ww-adb` `ww_lock`; `WW_LOCK_DIR` moves the dir for tests) and, so that a script that still locks by adb
+  serial excludes too, the old `phone-<adb serial>.lock` of every transport of that phone, `LOCK_ID` and `FLIP_SERIAL`. Every adb
+  call closes the lock fds (`ww_adb`) so a restarted adb server cannot keep them.
+- A phone outside the four nicknames needs a counter path: `/dev/kgsl-3d0` (Adreno 6xx to 8xx) or `/dev/mali0`. The resolver
+  reads it with `test -e` and `getprop`; with neither node the run ends in `FAIL device: SERIAL has no Adreno or Mali counter path`
+  before anything is pushed. `WW_RESOLVE_ONLY=1` prints serial, psn, gen and lock and stops there (the only call on a phone
+  another lane uses, such as the Flip4).
 - Timing runs are at least 4 s of back-to-back batches with the first second dropped; a race carries a pure-ALU reference
   arm, because phone GPU clocks have several levels. Compare variants only inside one race.
 - Battery watts are a lower bound on a USB-charged phone; an energy run needs `dumpsys battery` `status: 3` (cable out).

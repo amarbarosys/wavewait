@@ -1,8 +1,8 @@
 // examples/saxpy.hip's kernel launched 2000 times after 1 s of other GPU work: the program for tools/att-warm.sh.
-// The first dispatch of a kernel is cold (caches, clocks); the 1000th is warm. `spin` is the other work (it is not
-// `saxpy`, so ATT_KERNEL=saxpy leaves it out of the capture and out of the iteration count).
+// The first dispatch of a kernel is cold (caches, clocks); the 1000th is warm. `spin` is the other work, ONE dispatch of
+// 1 s by the device's wall clock (so the dispatch ids of two runs agree); it is not `saxpy`, so ATT_KERNEL=saxpy leaves it
+// out of the capture and out of the iteration count.
 #include <hip/hip_runtime.h>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 extern "C" __global__ void saxpy(float* out, const float* x, const float* y) {
@@ -12,10 +12,11 @@ extern "C" __global__ void saxpy(float* out, const float* x, const float* y) {
   __syncthreads();
   out[i] = 2.0f * t[255 - threadIdx.x] + y[i];
 }
-extern "C" __global__ void spin(float* a, int iters) {
+extern "C" __global__ void spin(float* a, long long ticks) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   float v = a[i];
-  for (int k = 0; k < iters; k++) v = v * 1.0001f + 0.5f;
+  long long t0 = wall_clock64();
+  while (wall_clock64() - t0 < ticks) v = v * 1.0001f + 0.5f;
   a[i] = v;
 }
 int main() {
@@ -31,11 +32,10 @@ int main() {
   hipMemcpy(dx,hx,N*sizeof(float),hipMemcpyHostToDevice);
   hipMemcpy(dy,hy,N*sizeof(float),hipMemcpyHostToDevice);
   hipMemcpy(dspin,hx,N*sizeof(float),hipMemcpyHostToDevice);
-  auto t0 = std::chrono::steady_clock::now();
-  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0) {
-    hipLaunchKernelGGL(spin, dim3(192), dim3(256), 0, 0, dspin, 1 << 20);
-    hipDeviceSynchronize();
-  }
+  int khz = 0;
+  hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, 0);
+  hipLaunchKernelGGL(spin, dim3(48), dim3(128), 0, 0, dspin, (long long)khz * 1000);  // 1 s; every workgroup resident at once, so it ends after 1 s
+  hipDeviceSynchronize();
   for (int it = 0; it < 2000; it++)
     hipLaunchKernelGGL(saxpy, dim3(192), dim3(256), 0, 0, dout, dx, dy);
   hipDeviceSynchronize();

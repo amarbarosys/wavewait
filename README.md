@@ -30,7 +30,9 @@ Docs: [`docs/api.md`](docs/api.md) (every subcommand, flag and exit code), [`doc
 | Budget gate for CI | `build/wavewait budget FILE DIR` | gfx1100, x86-64 Linux |
 | JSON output for scripts and agents | `build/wavewait DIR --json` | gfx1100, x86-64 Linux |
 | HTML timeline and GUI window | `build/wavewait DIR --html OUT` | gfx1100, x86-64 Linux; `--gui` needs mojo-imkit |
-| Phone GPU causes, diff and budget | `scripts/ww-phone DEV OUT K.cl` | Android arm64 over adb, no root; Adreno 6xx (oneplus), Mali (samsung) |
+| Phone GPU causes, diff and budget | `scripts/ww-phone DEV OUT K.cl` | Android arm64 over adb, no root; DEV = nickname or adb serial; Adreno 6xx (oneplus), Mali (samsung, not re-checked: not attached 2026-11-29) |
+| Warm capture of the hottest kernel | `tools/att-warm.sh RUNDIR -- CMD...` | gfx1100 (RDNA3), Linux, ROCm rocprofv3 ATT |
+| Live GPU self-check | `tools/check-live-gpu.sh` | gfx1100 with ROCm; `PENDING` (exit 0) without a GPU |
 
 Detail: [Subcommands and outputs](#subcommands-and-outputs), [Phone GPUs](#phone-gpus-adreno), [`docs/api.md`](docs/api.md).
 
@@ -57,6 +59,19 @@ Checked: the saxpy table has the same 28 instructions in the same order as the r
 (`fixtures/saxpy_cu`, a one-workgroup launch), 8 waves per instruction instead of 4 (two workgroups on CU 3). A single-workgroup
 launch traces nothing: it runs on whichever CU the dispatcher picks.
 
+The last step of the capture is a verdict from `wavewait app RUNDIR`. `att: 1 of 2 dispatches have waves on CU 3; none: __amd_rocclr_fillBufferUnAligned`
+is a plain line (the runtime's fill kernel is empty in every HIP capture). When no dispatch has a wave the capture ends
+`FAIL att: 2 dispatches, 0 with a wave on CU 3: the grid did not reach it (192 or more workgroups; one workgroup traces nothing)`
+and exits 1; a run dir `wavewait` cannot list gives `att: verdict skipped (...)`. `ATT_VERDICT=0` turns it off, and
+`ATT_CU` other than 3 WARNs: wavewait walks CU 3 only.
+
+rocprofv3 traces the FIRST dispatch of a kernel, and that one is cold. `tools/att-warm.sh RUNDIR -- CMD...` captures the hottest
+kernel at its middle iteration in one gpu-wait job: pass 1 runs CMD under `rocprofv3 --kernel-trace --output-format csv` into `RUNDIR.rank`,
+`wavewait rank` names the kernel and its `mid` (`ATT_KERNEL=REGEX` picks another kernel than the top one), pass 2 is `att-capture.sh` with
+`--kernel-iteration-range [mid-mid]`. It prints `warm: KERNEL iteration MID of N`; a kernel with one dispatch gets a `WARN warm:` line
+and the cold capture. Checked on `examples/saxpy_loop.hip` (the saxpy kernel launched 2000 times after 1 s of other GPU work): iteration 1000 of
+2000, the traced dispatch is the 1000th saxpy of the kernel trace; cold 46435 against warm 38910 cycles.
+
 A walk with `mism` > 0 prints `FAIL walk` and exits 3: its causes look valid and are not (`--allow-mism` shows them, with `WARN`).
 
 ## A code object without a host program: `tools/run_hsaco`
@@ -73,6 +88,9 @@ tools/att-capture.sh .work/att/k -- tools/run_hsaco k.hsaco kernel_symbol 192 25
 tools/from-att.sh .work/att/k .work/att/k_att
 build/wavewait .work/att/k_att --causes --top 10      # or: build/wavewait app .work/att/k
 ```
+
+Checked on the GPU (2026-11-29, `tools/check-live-gpu.sh`): `run_hsaco` and 13 of the 14 probes in `probes/` trace and walk with 0 mismatches;
+a grid of 1 traces nothing and ends in the `FAIL att` above. Not verified: `probes/hunt_nop_sleep` (its wave is in AMD's decode and wavewait lists 0 waves for it, `docs/status.md`).
 
 Reading the table: in the raw table a wait's cost shows on the instruction that issues AFTER it (an
 `s_waitcnt vmcnt(0)` that waited 670 cycles shows as a 670 delta on the next instruction); `--causes` fixes that.
@@ -152,7 +170,10 @@ The decoder streams (no packet list): 11 MB trace 72 -> 23 MB peak, of which 11 
   distance); `probes/verify.sh` (in `check.sh`) checks every probe's code bytes, disassembly and kernel descriptor against
   `probes/golden/`, the streams they had before they were assembly. Capture one with the launch line in its header, e.g.
   `tools/att-capture.sh RUN -- tools/run_hsaco build/probes/bank.hsaco bank 192 32 128`; the grid must reach CU 3 (see Limits).
-- `tools/att-capture.sh`: the rocprofv3 ATT capture above, guarded (buffer cap, hang watcher, truncation warning).
+- `tools/att-capture.sh`: the rocprofv3 ATT capture above, guarded (buffer cap, hang watcher, truncation warning, a verdict on the dispatches).
+- `tools/att-warm.sh RUNDIR -- CMD...`: the same capture at the middle iteration of the hottest kernel (warm).
+- `tools/check-live-gpu.sh [saxpy|empty|probes|warm]`: the capture path proven on the GPU, one `PASS` or `FAIL` line per step and per probe;
+  `PENDING` (exit 0, not a pass) when `LIVE_GPU=0` or `tools/doctor.sh` fails. `checks/capture.sh` (CPU only) covers the verdict, `att-warm.sh` and the phone resolver without a GPU or a phone.
 - `tools/run_hsaco`: launches one kernel of a code object through HIP, for the capture above.
 - `tools/att-trim.sh RUNDIR OUT [N]`: a one-dispatch run dir cut to its N earliest-ending waves, for `fixtures/`.
 
@@ -176,6 +197,15 @@ top cause: alu -> ALU bound: cut instructions per element ...
 ```
 Works on oneplus (Adreno 640, no root). xiaomi (Adreno 840, Android 17) and flip (Adreno 730) keep counter reads closed (KGSL `perfcounter`=0 or EPERM;
 writing it reboots the phone, so no tool here does). Countable names: Mesa `assets/adreno/aNxx_perfcntrs.xml`.
+
+`DEV` is a nickname (`oneplus`, `xiaomi`, `flip`, `samsung`) or any adb serial, `ro.serialno` or model string (`scripts/ww-adb`, sourced by every
+phone script). Only entries in state `device` count (an `offline` or `unauthorized` one ends in `FAIL adb:` naming the state), the entries of one phone
+(USB and wireless, two wireless transports) are merged by `ro.serialno`, USB is preferred, and one lock `~/.cache/corewait/phone-<ro.serialno>.lock`
+serves the phone whatever the transport (the old per-serial locks are held too, so a script that still uses them excludes). A phone with neither
+`/dev/kgsl-3d0` nor `/dev/mali0` (an A70: MT6580, Android 5.1) ends in `FAIL device: SERIAL has no Adreno or Mali counter path` before anything is pushed.
+`WW_RESOLVE_ONLY=1 scripts/ww-phone DEV OUT K.cl` prints serial, psn, gen and lock and stops (getprop only). Checked live 2026-11-29:
+`scripts/check-live-phone.sh oneplus` and `... ce56368f` (its serial) both end in `ok live` with alu, mem, efu as top causes; xiaomi (two wireless
+entries, one phone) runs gemv_best, checksum -4153.16; `docs/DEVICES.md` has the numbers.
 Rules that cost a reboot, devices and what each gives: `docs/DEVICES.md`.
 
 ```
@@ -184,9 +214,9 @@ wavewait phone-budget OUT FILE     "us N" / "cause NAME P" caps, exit 1 + OVER l
 scripts/ww-perfetto DEV OUT K.cl   path 3: vendor GPU counter producer under Perfetto, busy-window means
 scripts/ww-ablate DEV OUT K.cl     per-line cost: re-record with each body line removed (declarations zeroed)
 scripts/ww-phone-race DEV OUT ROUNDS ARMS.tsv   kernel variants interleaved per round: best/median us, checksum, instructions
-scripts/ww-phone-sustain oneplus OUT K.cl [SECS] [N] -- ARGS   60 s run: runs/s first vs last 10 s, battery W, mJ per run
-scripts/ww-phone-ab OUT ARMS [ROUNDS] [SUS]   A/B of kernels where no counter is readable (xiaomi, DEV=flip): GPU event time, checksum, output hash, optional sustained run with battery W
-scripts/check-live-phone.sh [oneplus|samsung|xiaomi|flip] [freeze]   re-record the probes on an attached phone and check each top cause; PENDING when absent
+scripts/ww-phone-sustain DEV OUT K.cl [SECS] [N] -- ARGS   60 s run: runs/s first vs last 10 s, battery W, mJ per run (the PMIC zones are the OnePlus ones)
+scripts/ww-phone-ab OUT ARMS [ROUNDS] [SUS]   A/B of kernels where no counter is readable (xiaomi, DEV=flip or an a7xx/a8xx serial): GPU event time, checksum, output hash, optional sustained run with battery W
+scripts/check-live-phone.sh [DEV] [freeze]   re-record the probes on an attached phone (nickname or serial) and check each top cause; PENDING when absent
 build/wwdis PROGRAM.bin GPU_ID     Adreno listing of OUT/program.bin (Mesa ir3 via the tinymesa wheel); ww-phone writes OUT/listing.s
 ```
 Any OpenCL kernel: `scripts/ww-phone DEV OUT K.cl N MB -- buf:MB f32:V i32:V local:BYTES k=NAME g=GLOBAL l=LOCAL [chk]`
@@ -196,6 +226,8 @@ faster with these tools: `docs/DEVICES.md`.
 
 Mali (Arm Bifrost/Valhall): `scripts/ww-phone samsung OUT K.cl ...` runs `tools/wwm.cpp` (Arm libGPUCounters, no root) and
 `assets/mali-causes.tsv` (alu, wait, ls, branch, tex). Build steps: the header of `tools/wwm.cpp`. Devices and results: `docs/DEVICES.md`.
+Open limit: the Mali route was measured on the SM-A217F on 2026-11-20 and not re-checked since; that phone was not attached on 2026-11-29, so
+`scripts/check-live-phone.sh samsung` prints `PENDING` and the resolver's Mali branch (`/dev/mali0`) is tested against a stub only.
 
 ## For coding agents
 

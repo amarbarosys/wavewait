@@ -17,7 +17,7 @@ comptime WAVEEND = 2
 comptime INST = 3
 comptime JUMP = 3
 comptime IMM_MASK = 6
-comptime TRACED_CU = 3  # the WGP both capture recipes target (SQTT_WGP_PROBE=3, --att-target-cu 3)
+comptime TRACED_CU = 3  # the WGP the capture targets (rocprofv3 --att-target-cu 3, tools/att-capture.sh): the only one that emits instruction tokens
 
 comptime TL_CAP = 64  # Gantt lanes kept in the timeline (the wave count itself is reported)
 
@@ -173,8 +173,12 @@ struct Table(Movable):
     var ctotal: List[Int]
     var cpeak: List[Int]
     var exposed: List[Int]  # SIMD idle cycles charged here, in XL units
-    var bmin: Dict[Int, Int]  # taken branch pc -> min / max times one ended wave took it (not-taken: op 4, not counted)
+    var ord: List[Int32]  # flat by pc: the row's ordinal in `order`
+    var cc: List[Int]  # charged cycles by row ordinal * NCAUSE + cause: the cause of every issue, summed
+    var bmin: Dict[Int, Int]  # branch pc -> min / max times one ended wave took it (op 3) ...
     var bmax: Dict[Int, Int]
+    var emin: Dict[Int, Int]  # ... and executed it, taken (op 3) or not (op 4)
+    var emax: Dict[Int, Int]
 
     def __init__(out self, first: Int, n: Int):
         self.order = List[Int]()
@@ -185,48 +189,64 @@ struct Table(Movable):
         self.ctotal = List[Int](length=n, fill=0)
         self.cpeak = List[Int](length=n, fill=0)
         self.exposed = List[Int](length=n, fill=0)
+        self.ord = List[Int32](length=n, fill=0)
+        self.cc = List[Int]()
         self.bmin = Dict[Int, Int]()
         self.bmax = Dict[Int, Int]()
+        self.emin = Dict[Int, Int]()
+        self.emax = Dict[Int, Int]()
 
     def i(self, a: Int) -> Int:
         return (a - self.first) >> 2
 
-    def add(mut self, a: Int, d: Int, c: Int):
+    def add(mut self, a: Int, d: Int, c: Int, z: Int):
         var i = self.i(a)
         if self.count[i] == 0:
+            self.ord[i] = Int32(len(self.order))
             self.order.append(a)
             self.peak[i] = d
             self.cpeak[i] = c
+            for _ in range(NCAUSE):
+                self.cc.append(0)
+        self.cc[Int(self.ord[i]) * NCAUSE + z] += c
         self.total[i] += d
         self.count[i] += 1
         self.peak[i] = max(self.peak[i], d)
         self.ctotal[i] += c
         self.cpeak[i] = max(self.cpeak[i], c)
 
-    def charge(mut self, a: Int, extra: Int, own: Int):
-        """Add held cycles to the wait's sample already counted (own = what the wait itself took to issue)."""
+    def charge(mut self, a: Int, extra: Int, own: Int, z: Int):
+        """Add held cycles to the wait's sample already counted (own = what the wait itself took to issue), under the wait's cause z."""
         var i = self.i(a)
+        self.cc[Int(self.ord[i]) * NCAUSE + z] += extra
         self.ctotal[i] += extra
         self.cpeak[i] = max(self.cpeak[i], own + extra)
 
 
-def pclass(kind: Int, op: Int) -> String:
-    """Instruction class a packet can belong to (the CLASS table of the retired Python analyzer)."""
+comptime CLASSES = "vskbrmgi"  # the classes pclass returns; a pc's mask holds one bit each, so the walk never compares text
+
+
+def pclass(kind: Int, op: Int) -> Int:
+    """The mask bit of the instruction class a packet can belong to (the CLASS table of the retired Python analyzer)."""
     if kind == INST:
         if op == 0 or op == 0x72:
-            return "s"
+            return 1 << 1  # s
         if op == 1:
-            return "k"
+            return 1 << 2  # k
         if op >= 3 and op <= 5:
-            return "b"
+            return 1 << 3  # b
         if op == 9:
-            return "m"
+            return 1 << 5  # m
         if op == 0x13:
-            return "r"
+            return 1 << 4  # r
         if op >= 0x1C and op <= 0x36:  # FLAT, GLOBAL, LDS, then BUF 0x2f-0x36 (buffer_gl*_inv of every grid barrier)
-            return "g"
-        return "v"  # VALU reported as INST: transcendental, 64-bit, cmpx
-    return "i" if kind >= 5 else "v"  # IMMEDIATE, IMMEDIATE_MASK / VALUINST
+            return 1 << 6  # g
+        return 1  # v: VALU reported as INST: transcendental, 64-bit, cmpx
+    return 1 << 7 if kind >= 5 else 1  # i: IMMEDIATE, IMMEDIATE_MASK / v: VALUINST
+
+
+def cname(bit: Int) -> String:
+    return String(CLASSES[byte=Int(count_trailing_zeros(bit))])
 
 
 def starts_any(t: String, prefixes: List[String]) -> Bool:
@@ -256,7 +276,10 @@ def fits(c: String, t: String) -> Bool:
     return starts_any(t, ["s_waitcnt", "s_clause", "s_nop", "s_sleep", "s_endpgm", "s_set", "s_inst", "s_icache", "s_version"]) or starts_any(t, mem)
 
 
-comptime CLASSES = "vskbrmgi"  # the classes pclass returns; a pc's mask holds one bit each, so the walk never compares text
+comptime WAIT = 1 << 8  # s_waitcnt / s_barrier: holds the wave, the next issue pays for it
+comptime CODE_END = 1 << 9  # s_code_end: no wave runs there
+comptime REGOP = 1 << 10  # the instruction computes a jump target (regops holds how)
+comptime LINE = 1 << 11  # the instruction starts or crosses a 128 B code line (a cold line costs a fetch)
 comptime HAS = 1 << 14
 comptime DELAY = 1 << 15
 
@@ -268,20 +291,45 @@ def at(ref m: List[UInt16], first: Int, a: Int) -> Int:
     return Int(m.unsafe_ptr()[i]) if 0 <= i and i < len(m) and a & 3 == 0 else 0
 
 
-def masks(ref pm: Pcmap) raises -> List[UInt16]:
-    """Flat by (pc - first) // 4: which packet classes fit the instruction there, built once per code map."""
-    var top = pm.first
-    var lo = pm.first
-    for a in pm.text.keys():
-        top = max(top, a)
-    var m = List[UInt16](length=(top - lo) // 4 + 1, fill=0)
-    for it in pm.text.items():
-        var v = HAS | (DELAY if it.value.startswith("s_delay_alu") else 0)
-        for i in range(8):
-            if fits(String(CLASSES[byte=i]), it.value):
-                v |= 1 << i
-        m[(it.key - lo) // 4] = UInt16(v)
-    return m^
+@always_inline
+def flat(ref m: List[UInt8], first: Int, a: Int) -> Int:
+    """A flat byte of pc a (its size), the pc being in the map."""
+    return Int(m.unsafe_ptr()[(a - first) >> 2])
+
+
+struct Flat(Movable):
+    """The code map as flat lists by (pc - first) // 4, built once per code map: the walk never hashes a pc or compares text."""
+
+    var mask: List[UInt16]  # which packet classes fit the instruction there, and the WAIT/CODE_END/REGOP/HAS/DELAY bits
+    var size: List[UInt8]
+    var regop: List[UInt16]  # sgpr << 3 | PC_* (0: none)
+    var kind: List[UInt8]  # text_cause
+
+    def __init__(out self, ref pm: Pcmap) raises:
+        var top = pm.first
+        for a in pm.text.keys():
+            top = max(top, a)
+        var n = (top - pm.first) // 4 + 1
+        self.mask = List[UInt16](length=n, fill=0)
+        self.size = List[UInt8](length=n, fill=0)
+        self.regop = List[UInt16](length=n, fill=0)
+        self.kind = List[UInt8](length=n, fill=0)
+        for it in pm.text.items():
+            var t = it.value
+            var v = HAS | (DELAY if t.startswith("s_delay_alu") else 0) | (WAIT if is_wait(t) else 0) | (CODE_END if t.startswith("s_code_end") else 0)
+            for i in range(8):
+                if fits(String(CLASSES[byte=i]), t):
+                    v |= 1 << i
+            var k = (it.key - pm.first) // 4
+            var sz = pm.size[it.key]
+            if it.key % 128 == 0 or it.key // 128 != (it.key + sz - 1) // 128:
+                v |= LINE
+            self.kind[k] = UInt8(text_cause(t))
+            if it.key in pm.regop:
+                v |= REGOP
+                self.regop[k] = UInt16(pm.regop[it.key])
+            self.mask[k] = UInt16(v)
+            self.size[k] = UInt8(sz)
 
 
 def lit(t: String) raises -> Int:
@@ -305,31 +353,38 @@ def is_wait(t: String) -> Bool:
     return t.startswith("s_waitcnt") or t.startswith("s_barrier")
 
 
-def cause(t: String, avg_x10: Int, is_first: Bool, pc: Int, size: Int) -> String:
-    """Cause of an instruction's cost after waits are charged to themselves (gfx1100 timing in rdna3-sqtt-emu)."""
-    if is_first:
-        return "wave start"  # front-end fetch: ~416 cycles on WGP 0, ~739 on WGP 3
+comptime NCAUSE = 13  # the causes below; WAVE_START .. VMEM_ISSUE are what an instruction's text says, the rest the walk decides per issue
+comptime WAVE_START = 0
+comptime BARRIER = 4
+comptime DEPCTR = 5
+comptime FETCH = 10
+comptime ISSUE_WAIT = 11
+comptime ISSUE = 12
+
+
+def cause_names() -> List[String]:
+    return ["wave start", "mem", "lds/smem", "mem+lds/smem", "barrier", "depctr", "valu dep", "lds queue", "salu dep", "vmem issue", "fetch", "issue wait", "issue"]
+
+
+def text_cause(t: String) -> Int:
+    """The cause an instruction's text names: a wait keeps it for every cycle it holds the wave, any other one only
+    when the walk finds no better (see analyze_paths)."""
     if t.startswith("s_barrier"):
-        return "barrier"
+        return BARRIER
     if t.startswith("s_waitcnt_depctr"):
-        return "depctr"
+        return DEPCTR
     if t.startswith("s_waitcnt"):
         var vm = "vmcnt" in t or "vscnt" in t
         var lgkm = "lgkmcnt" in t
-        return "mem+lds/smem" if vm and lgkm else ("mem" if vm else "lds/smem")
-    if avg_x10 >= 1500 and (pc % 128 == 0 or pc // 128 != (pc + size - 1) // 128):
-        return "fetch"  # first use of a 128 B code line (Mojo gemv8: 83% of cycles cold, 3% warm)
-    if avg_x10 >= 4000:
-        return "issue wait"  # long wait with no memory or fetch cause: waves queued for the SIMD
-    if avg_x10 <= 80:
-        return "issue"
+        return 3 if vm and lgkm else (1 if vm else 2)
     if t.startswith("v_"):
-        return "valu dep"
+        return 6
     if t.startswith("ds_"):
-        return "lds queue"
+        return 7
     if t.startswith("s_"):
-        return "salu dep"
-    return "vmem issue"
+        return 8
+    return 9
+
 
 def read_pcmap(path: String) raises -> Pcmap:
     """Read pcmap.tsv: pc, size, first dword, text (one instruction per line)."""
@@ -358,7 +413,7 @@ def pcmap_of(codeobj: String) raises -> Pcmap:
     """The code map of a code object, built in Mojo: llvm-objdump disassembly, pc -> (size, dword, text).
 
     The system LLVM prints the gfx11 VOP3 forms correctly (ROCm's objdump prints some of them as
-    .long and shifts every later pc), the same choice tools/export.py makes."""
+    .long and shifts every later pc)."""
     var pm = Pcmap()
     var out = subprocess.run("/usr/bin/llvm-objdump -d --mcpu=gfx1100 '" + codeobj + "'")
     for line in out.split("\n"):
@@ -432,18 +487,22 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
     of the dispatch (slot << 40 | start time), the only ones walked when given; entry: the kernel's first pc (the lowest pc
     of the code object when unknown or not in the map)."""
     var start_pc = entry if entry in pm.text else pm.first
-    var fit = masks(pm)
+    var fl = Flat(pm)
+    ref fit = fl.mask
     var f0 = pm.first
     var tab = Table(f0, len(fit))
-    var start = -1  # pc of the first traced instruction
     var mismatches = 0
     var an = Analysis()
     an.dir = label
     an.kernel = pm.names.get(start_pc, pm.symbol)  # the function the waves enter, not the lowest one of the object
-    var tl_lane = Dict[Int, Int]()  # wave -> timeline lane (-1: past the cap)
-    var tl_last = Dict[Int, Int]()  # wave -> index of its last timeline entry
-    var dump_w = atol(getenv("WAVEWAIT_PACKETS", "-1"), 10)  # debug: print this wave's packets and the pc each lands on
+    var tl_lane = List[Int](length=32, fill=-1)  # by wave slot: timeline lane (-1: none, or past the cap)
+    var tl_last = List[Int](length=32, fill=-1)  # and the index of its last timeline entry
+    var dump_s = getenv("WAVEWAIT_PACKETS", "-1")  # debug: print the packets of one wave slot (a number) or of every walked wave (all)
+    var dump_all = dump_s == "all"
+    var dump_w = -1 if dump_all else atol(dump_s, 10)
     var only_w = atol(getenv("WAVEWAIT_ONLY", "-1"), 10)  # check: walk one wave slot (never two waves alive at once)
+    var cu_waves = List[Int](length=16, fill=0)  # WAVESTARTs per CU (wgp | sa << 3) in the blobs without instruction packets: says why a trace is empty
+    var any_inst = False
     var keep = Dict[Int, Bool]()
     for k in starts:
         keep[k] = True
@@ -457,6 +516,8 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         var cand = 0xF
         var seen = 0  # packets judged; 1024 decide (the SIMDs still left then are indistinguishable: take the lowest)
         while (not has_inst or (simd < 0 and cand & (cand - 1) and seen < 1024)) and p.next():
+            if p.kind == WAVESTART:
+                cu_waves[p.unit() // 4] += 1
             if (p.kind == WAVESTART or p.kind == WAVEEND) and p.unit() // 4 == TRACED_CU:
                 alive[p.simd()] = alive[p.simd()] | 1 << p.wave() if p.kind == WAVESTART else alive[p.simd()] & ~(1 << p.wave())
             elif p.kind >= INST and not (p.kind == INST and bits(p.reg, 19, 13) >= 0x50 and bits(p.reg, 19, 13) <= 0x66):
@@ -468,6 +529,7 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     if alive[sd] & m != m:
                         keep &= ~(1 << sd)
                 cand = keep if keep else cand  # a packet no SIMD explains (a wave started before the trace) decides nothing
+        any_inst = any_inst or has_inst
         if not has_inst:
             continue
         # the traced (cu, simd): AMD's when given (slot liveness cannot tell two SIMDs apart that run alike: kinestride's
@@ -484,13 +546,17 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         # share summed over time (XL units), a wave takes g - g_last when it issues, charged where the cycles go
         var g = 0
         var g_last = List[Int](length=32, fill=0)  # by wave slot (5 bits): no hashing per issue
+        # issue wait: iss counts the cycles in which the SIMD issued anything; iss_last[w] is its value just after the
+        # wave's own last issue, so iss - iss_last[w] is the cycles other waves issued in since
+        var iss = 0
+        var iss_last = List[Int](length=32, fill=0)
         var t_prev = -1
         var issued = False  # an instruction issued at t_prev (its cycle is not idle)
         var idle_n = 0
         var occ = 0
         var span = 0
         var occ_max = 0
-        var bcount = Dict[Int, Int]()  # branch pc << 5 | wave slot -> times the wave alive in that slot took it
+        var bcount = Dict[Int, Int]()  # branch pc << 5 | wave slot -> executions << 32 | takes of the wave alive in that slot
         var ended = 0  # traced waves ended so far
         var lost = 0  # wave slots whose packets stopped matching the code (a trap handler: CWSR save on preemption)
         while p.next():
@@ -506,15 +572,19 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     occ_max = max(occ_max, k)
                     g += idle * (XL // k)
                 t_prev = p.time
+                iss += 1 if issued else 0
                 issued = False
             if p.kind == WAVESTART and p.unit() == tu and (only_w < 0 or w == only_w) and (not starts or (w << 40 | p.time) in keep):
                 g_last[w] = g
+                iss_last[w] = iss
                 alive_n += 1 if pc[w] < 0 else 0
                 pc[w] = start_pc
                 last[w] = p.time
                 prev[w] = -1
                 prev_d[w] = 0
                 an.waves += 1
+                if dump_all or w == dump_w:
+                    print("WAVE t=" + String(p.time) + " w=" + String(w) + " start")
                 if an.lanes < tl_cap:
                     tl_lane[w] = an.lanes
                     an.lanes += 1
@@ -534,14 +604,13 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                         continue  # OTHER_ ops: memory ops of the other SIMD
                     var a = pc[w]
                     while at(fit, f0, a) & DELAY:  # never emits a packet
-                        a += pm.size[a]
+                        a += flat(fl.size, f0, a)
                     if not at(fit, f0, a) & HAS:  # walked off the code map (wrong code object): drop the wave
                         mismatches += 1
                         pc[w] = -1
                         alive_n -= 1
                         continue
-                    var c = pclass(p.kind, opv)
-                    var cb = 1 << String(CLASSES).find(c)
+                    var cb = pclass(p.kind, opv)
                     var bb = a
                     var found = False
                     for _ in range(3):  # skip instructions this packet cannot belong to (untraced)
@@ -552,38 +621,50 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                             a = bb
                             found = True
                             break
-                        bb += pm.size[bb]
+                        bb += flat(fl.size, f0, bb)
                         while at(fit, f0, bb) & DELAY:
-                            bb += pm.size[bb]
+                            bb += flat(fl.size, f0, bb)
                     if not found and not at(fit, f0, a) & cb:
                         mismatches += 1
                         if an.first_mismatch == "":
-                            an.first_mismatch = "wave " + String(w) + " pc " + hex(a) + " packet class '" + c + "' op " + hex(opv) + " at instruction: " + pm.text[a]
+                            an.first_mismatch = "wave " + String(w) + " pc " + hex(a) + " packet class '" + cname(cb) + "' op " + hex(opv) + " at instruction: " + pm.text[a]
                         lost |= 1 << w  # as AMD's stitcher: the rest of the wave is not this code, walk none of it
                         continue
-                    if pm.text[a].startswith("s_code_end"):  # packet after s_endpgm (late immediate, slot reuse): drop the wave
+                    var am = at(fit, f0, a)
+                    if am & CODE_END:  # packet after s_endpgm (late immediate, slot reuse): drop the wave
                         mismatches += 1
                         pc[w] = -1
                         alive_n -= 1
                         continue
-                    if w == dump_w:
-                        print("PKT t=" + String(p.time) + " kind " + String(p.kind) + " op " + hex(opv) + " class " + c + (" ok " if found else " MISS ") + hex(a) + " " + pm.text[a])
-                    start = a if start < 0 else start
                     var d = p.time - last[w]
                     var ch = d  # charged delta: the wait keeps the cycles it held
-                    if prev[w] >= 0 and is_wait(pm.text[prev[w]]) and d > 1:
-                        tab.charge(prev[w], d - 1, prev_d[w])  # the wait held the wave; the instruction itself issued in 1
+                    if prev[w] >= 0 and at(fit, f0, prev[w]) & WAIT and d > 1:
+                        tab.charge(prev[w], d - 1, prev_d[w], flat(fl.kind, f0, prev[w]))  # the wait held the wave; the instruction itself issued in 1
                         ch = 1
-                        var li = tl_last.get(w, -1)
+                        var li = tl_last[w]
                         if li >= 0:
                             an.tl_cyc[li] = an.tl_cyc[li] + (d - 1)
-                    tab.add(a, d, ch)
+                    if dump_all or w == dump_w:  # slot, time, cycles since the wave's last issue, charged cycles, where it landed
+                        print("PKT t=" + String(p.time) + " w=" + String(w) + " d=" + String(d) + " c=" + String(ch) + " pc=" + hex(a) + " sz=" + String(flat(fl.size, f0, a)) + " op=" + hex(opv) + " class=" + cname(cb) + (" ok " if found else " MISS ") + pm.text[a])
+                    var z = flat(fl.kind, f0, a)  # the cause of this issue: the first of a wave is its start, a wait keeps its text,
+                    if prev[w] < 0:  # a short one is an issue, a long one on a cold code line a fetch, one while other waves
+                        z = WAVE_START  # kept the SIMD busy half of the cycles since this wave's last issue a queue wait,
+                    elif am & WAIT:  # else what the text says
+                        pass
+                    elif ch <= 8:
+                        z = ISSUE
+                    elif ch >= 150 and am & LINE:
+                        z = FETCH
+                    elif 2 * (iss - iss_last[w]) >= d - 1:
+                        z = ISSUE_WAIT
+                    tab.add(a, d, ch, z)
+                    iss_last[w] = iss + 1  # this cycle counts once it closes
                     var x = g - g_last[w]
                     g_last[w] = g
                     var xa = prev[w] if ch < d else a
                     tab.exposed[tab.i(xa)] += x
                     issued = True
-                    var lane = tl_lane.get(w, -1)
+                    var lane = tl_lane[w]
                     if lane >= 0:
                         an.tl_wave.append(lane)
                         an.tl_pc.append(a)
@@ -592,38 +673,52 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
                     last[w] = p.time
                     prev[w] = a
                     prev_d[w] = ch
-                    var rop = pm.regop.get(a, 0)
+                    var az = flat(fl.size, f0, a)
+                    var rop = Int(fl.regop.unsafe_ptr()[(a - f0) >> 2]) if am & REGOP else 0
                     var rkey = w << 8 | rop >> 3
                     if rop & 7 == PC_GET or rop & 7 == PC_CALL:
-                        regs[rkey] = a + pm.size[a]
+                        regs[rkey] = a + az
                     elif rop & 7 == PC_ADD and rkey in regs:
                         regs[rkey] = (regs[rkey] + pm.addend[a]) & 0xFFFFFFFF
                     if rop & 7 == PC_CALL:  # hand-written Sp3 kernels (MIOpen's convs) call subroutines
                         var off = pm.word[a] & 0xFFFF
-                        pc[w] = a + pm.size[a] + 4 * (off - 0x10000 if off & 0x8000 else off)
+                        pc[w] = a + az + 4 * (off - 0x10000 if off & 0x8000 else off)
                     elif rop & 7 == PC_SWAP and (w << 8 | pm.addend[a]) in regs:  # a call of a device function
                         pc[w] = regs[w << 8 | pm.addend[a]]
-                        regs[rkey] = a + pm.size[a]  # where its s_setpc_b64 returns
+                        regs[rkey] = a + az  # where its s_setpc_b64 returns
                     elif p.kind == INST and opv == JUMP:  # taken branch: simm16 dwords after the next pc
-                        if a not in tab.bmin:  # a wave that ended before this branch was first taken took it 0 times
+                        if a not in tab.bmin:  # a wave that ended before this branch first ran took and ran it 0 times
                             tab.bmin[a] = 0 if ended else -1
                             tab.bmax[a] = 0 if ended else -1
-                        bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + 1
+                            tab.emin[a] = tab.bmin[a]
+                            tab.emax[a] = tab.bmin[a]
+                        bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + (1 << 32 | 1)
                         var off = pm.word[a] & 0xFFFF
-                        pc[w] = a + pm.size[a] + 4 * (off - 0x10000 if off & 0x8000 else off)
+                        pc[w] = a + az + 4 * (off - 0x10000 if off & 0x8000 else off)
+                    elif p.kind == INST and opv == 4:  # a branch not taken: it falls through, but it ran
+                        if a not in tab.bmin:
+                            tab.bmin[a] = 0 if ended else -1
+                            tab.bmax[a] = 0 if ended else -1
+                            tab.emin[a] = tab.bmin[a]
+                            tab.emax[a] = tab.bmin[a]
+                        bcount[a << 5 | w] = bcount.get(a << 5 | w, 0) + (1 << 32)
+                        pc[w] = a + az
                     elif p.kind == INST and opv == 5 and far_target(pm, a) >= 0:  # s_setpc_b64 of a long branch
                         pc[w] = far_target(pm, a)
                     elif rop & 7 == PC_SET and rkey in regs:
                         pc[w] = regs[rkey]
                     else:
-                        pc[w] = a + pm.size[a]
+                        pc[w] = a + az
             elif p.kind == WAVEEND and p.unit() == tu and pc[w] >= 0:
                 an.xtail += g - g_last[w]  # idle after its last traced issue (s_endpgm is never traced)
                 ended += 1
-                for b in tab.bmin.keys():  # wave-level divergence: did this wave take each branch as often as the others
+                for b in tab.bmin.keys():  # wave-level divergence: did this wave run and take each branch as often as the others
                     var v = bcount.pop(b << 5 | w, 0)
-                    tab.bmin[b] = v if tab.bmin[b] < 0 else min(tab.bmin[b], v)
-                    tab.bmax[b] = max(tab.bmax[b], v)
+                    var took = v & 0xFFFFFFFF
+                    tab.bmin[b] = took if tab.bmin[b] < 0 else min(tab.bmin[b], took)
+                    tab.bmax[b] = max(tab.bmax[b], took)
+                    tab.emin[b] = v >> 32 if tab.emin[b] < 0 else min(tab.emin[b], v >> 32)
+                    tab.emax[b] = max(tab.emax[b], v >> 32)
                 pc[w] = -1
                 alive_n -= 1
                 lost &= ~(1 << w)
@@ -638,9 +733,23 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
             print("FAIL walk: " + String(mismatches) + " packets matched no instruction, 0 walked; first: " + an.first_mismatch)
             exit(3)
         if strict:
-            print("FAIL trace: no instruction packets for the traced SIMD (capture with SQTT_WGP_PROBE=3)")
+            var n = 0
+            var cus = String("")
+            for c in range(16):
+                n += cu_waves[c]
+                cus += ("," if cus else "") + String(c) if cu_waves[c] else ""
+            var how = "capture with tools/att-capture.sh (README Limits)"
+            if any_inst:
+                print("FAIL trace: instruction packets found but no wave was walked (no WAVESTART of the traced SIMD)")
+            elif cu_waves[TRACED_CU]:
+                print("FAIL trace: no instruction packets: " + String(n) + " waves started on CU " + cus + ", " + String(cu_waves[TRACED_CU]) + " on CU 3, but none issued an instruction token: the capture did not trace CU 3 (rocprofv3 --att-target-cu 3, tools/att-capture.sh, README Limits)")
+            elif n:
+                print("FAIL trace: no instruction packets: " + String(n) + " waves started on CU " + cus + ", 0 on CU 3 (the only CU that emits instruction tokens): launch 192 or more workgroups, " + how)
+            else:
+                print("FAIL trace: no instruction packets: no wave started in the trace: launch 192 or more workgroups so that a wave lands on CU 3, " + how)
             exit(1)
         return an^
+    var names = cause_names()
     for a in tab.order:
         var r = Row(a, pm.size[a], pm.text[a])
         r.waves = tab.count[tab.i(a)]
@@ -651,11 +760,19 @@ def analyze_paths(paths: List[String], pm: Pcmap, label: String, tl_cap: Int, co
         r.xsum = tab.exposed[tab.i(a)]
         r.bmin = tab.bmin.get(a, -1)
         r.bmax = tab.bmax.get(a, -1)
+        r.emin = tab.emin.get(a, -1)
+        r.emax = tab.emax.get(a, -1)
         an.xgrand += r.xsum
-        r.cause = cause(r.text, tab.ctotal[tab.i(a)] * 10 // tab.count[tab.i(a)], a == start, a, pm.size[a])
+        var o = Int(tab.ord[tab.i(a)]) * NCAUSE
+        var best = 0
+        for z in range(NCAUSE):  # the row's cause: the one holding most of its cycles (the first of equals)
+            if tab.cc[o + z] > tab.cc[o + best]:
+                best = z
+            if tab.cc[o + z]:
+                an.by_cause[names[z]] = an.by_cause.get(names[z], 0) + tab.cc[o + z]
+        r.cause = names[best]
         an.rows.append(r)
         an.idx[a] = len(an.rows) - 1
-        an.by_cause[r.cause] = an.by_cause.get(r.cause, 0) + tab.ctotal[tab.i(a)]
         var f_at = -1  # the function holding a: the highest start at or below it
         for s in pm.names.keys():
             f_at = s if s <= a and s > f_at else f_at

@@ -32,7 +32,30 @@ rocprofv3 --att ──► RUNDIR/*.att (raw SQTT) + code objects + code.json
   `tools/wwk.c` or `tools/wwm.cpp`) is a few TSV files; `phone`, `phone-diff` and `phone-budget` map the shader cycle
   counters to causes through `assets/adreno-causes.tsv` (or the capture's own `causes.tsv` on Mali).
 
+## Cause model
+
+`analyze_paths` decides the cause of every issue when it adds it to the table (`tab.add`) and of every held wait when it
+charges it (`tab.charge`), and sums the charged cycles into a flat table by row ordinal and cause. A row's cause is the
+one with most cycles; `Analysis.by_cause` is the sum over issues, so the summary no longer depends on how a row's average
+falls against fixed thresholds (the average hid waves that waited once among waves that issued at once).
+
+- Per issue, first fit wins: first issue of the wave `wave start`; a wait keeps its text cause for the cycles it held;
+  charged <= 8 `issue`; >= 150 on a pc that starts or crosses a 128 B code line `fetch`; another wave of the traced SIMD
+  issued in at least half of the d - 1 cycles since this wave's last issue `issue wait`; else the text label.
+- The contention test needs two numbers: `iss`, the count of cycles in which the SIMD issued anything (closed when the
+  timestamp moves on), and `iss_last[slot]`, its value just after the wave's own last issue. `iss - iss_last[slot]` is the
+  cycles other waves issued in; the test is `2 * (iss - iss_last[slot]) >= d - 1`. One SIMD only, as the exposed-cycle
+  model: the other SIMDs of the WGP are not traced.
+- `valu dep` is what remains when the SIMD was not busy and the instruction is VALU: a latency label, not a dependency
+  proof.
+- The oracle is `checks/causes.sh`: awk over `WAVEWAIT_PACKETS=all`, which prints every walked issue and each wave start,
+  so the rules above are implemented a second time, from the dump alone.
+
 ## Memory model
+
+- The walk hashes nothing per packet: the packet class is a bit, and WAIT, CODE_END, REGOP, the 128 B line bit and the
+  class bits of every pc live in one flat mask list, size and regop in flat lists, all by `(pc - first) >> 2`, built once per
+  code map; the timeline lane and last entry are lists by wave slot. A 32 MB `.att` walks in 0.71 s instead of 1.38 s.
 
 - The decoder streams. It keeps no packet list: an 11 MB trace peaks at 23 MB, of which 11 MB is the trace itself
   (72 MB with a list). A `List` allocated per packet doubled the walk time of a 37 MB trace (579 ms, now 294 ms).

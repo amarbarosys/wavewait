@@ -192,7 +192,7 @@ def hints(ref an: Analysis) raises -> List[Hint]:
                 out.append(Hint(r.pc, rl[3].name, tenths(r.csum, r.waves), rl[3].penalty, t + " (stride " + String(st) + " B: " + String(lanes) + " lanes per bank)"))
         # divergent: the waves disagree on how often they took the branch
         if r.bmin != r.bmax:
-            out.append(Hint(r.pc, rl[4].name, tenths(r.csum, r.waves), rl[4].penalty, t + " (taken " + String(r.bmin) + ".." + String(r.bmax) + " times per wave)"))
+            out.append(Hint(r.pc, rl[4].name, tenths(r.csum, r.waves), rl[4].penalty, t + " (ran " + String(r.emin) + ".." + String(r.emax) + " times per wave, taken " + String(r.bmin) + ".." + String(r.bmax) + ")"))
         # the waits: the exposure of the loads in flight, and the idle check
         if t.startswith("s_waitcnt") and not t.startswith("s_waitcnt_depctr"):
             var v0 = len(vmem)

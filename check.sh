@@ -210,9 +210,21 @@ for m in wgp cu; do
   diff <(./build/wavewait occ fixtures/occ/occ-$m.co | awk -v m=$m '{print m, $1, $3}') <(grep "^$m " fixtures/occ/expected.txt) >/dev/null || { echo "FAIL occ: $m differs from hipcc's Occupancy"; exit 1; }
 done
 grep -q '^occupancy: mean 4.0, max 4 waves on the traced SIMD; the code object allows 5 (limited by vgpr)$' <<<"$(./build/wavewait app fixtures/app_mega --kernel mega --exposed --top 1)" || { echo "FAIL occ: mega occupancy line"; exit 1; }
-# divergent: fixtures/app_div's waves loop 1 or 3 times (AMD's per-wave files: the branch issued 1 or 3 times, a
-# not-taken one is not counted), so the hint names its back edge as taken 0..2 times; no uniform capture fires it
-grep -q '^0x1a08 .*divergent .*s_cbranch_execnz 65501 (taken 0..2 times per wave)$' <<<"$(./build/wavewait app fixtures/app_div --dispatch 1 --hints)" || { echo "FAIL divergent: app_div back edge"; exit 1; }
+# divergent: fixtures/app_div's waves loop 1 or 3 times. AMD's per-wave files say how often each wave issued the back edge
+# (s_cbranch_execnz, taken or not): the hint's "ran A..B times per wave" must be exactly that; the taken counts (the last
+# issue falls through: 0..2) are the walk's own, frozen here; no uniform capture fires it
+amd=$(python3 - <<'PY'
+import glob, json
+d = glob.glob('fixtures/app_div/ui_output_*_dispatch_1')[0]
+idx = [r[2] for r in json.load(open(d + '/code.json'))['code'] if r[0].startswith('s_cbranch_execnz')]
+assert len(idx) == 1, idx
+n = [sum(1 for i in json.load(open(f))['wave']['instructions'] if i[4] == idx[0]) for f in sorted(glob.glob(d + '/se0_sm*_sl*_wv0.json'))]
+assert len(n) == 8 and min(n) < max(n), n
+print(min(n), max(n))
+PY
+) || { echo "FAIL divergent: AMD's per-wave files of app_div"; exit 1; }
+set -- $amd
+grep -q "^0x1a08 .*divergent .*s_cbranch_execnz 65501 (ran $1\.\.$2 times per wave, taken 0\.\.2)\$" <<<"$(./build/wavewait app fixtures/app_div --dispatch 1 --hints)" || { echo "FAIL divergent: app_div back edge is not 'ran $1..$2 times per wave, taken 0..2' (AMD's per-wave files, the golden taken counts)"; exit 1; }
 for c in fixtures/saxpy_cu fixtures/probe fixtures/gemv_q4k "app fixtures/app_gemv --dispatch 4"; do
   ./build/wavewait $c --hints | grepq  divergent && { echo "FAIL divergent: fires on uniform $c"; exit 1; }
 done
@@ -384,5 +396,7 @@ pb=$(mktemp); printf 'us 3800\ncause alu 57\n' > "$pb"; rc=0; o=$(./build/wavewa
 [ "$rc" = 1 ] && [ "$(grep -c '^OVER' <<<"$o")" = 2 ] || { echo "FAIL phone: a 10 % tighter budget did not fail on both rules (rc $rc)"; exit 1; }
 pb=$(mktemp); printf 'us 3800 +40%%\n' > "$pb"; ./build/wavewait phone-budget fixtures/oneplus-alu "$pb" > /dev/null || { rm -f "$pb"; echo "FAIL phone: us 3800 +40% (5320) refused a 4237 us window"; exit 1; }
 printf 'us 3000 +40%%\n' > "$pb"; rc=0; ./build/wavewait phone-budget fixtures/oneplus-alu "$pb" > /dev/null || rc=$?; rm -f "$pb"; [ "$rc" = 1 ] || { echo "FAIL phone: us 3000 +40% (4200) passed a 4237 us window"; exit 1; }
-echo "ok wavewait: phone captures name alu and mem as the top causes of the alu and stream probes, phone-diff shows the alu share fall 64 -> 19 %, phone-budget passes its fixture and fails 10 % tighter, the alu binary disassembles to 25 instructions, Mali captures name alu, wait and branch, 28 instructions x 4 waves, aligned to the store, mojo == golden, causes conserve 12897 cycles, diff aligns 28/28 and flags 1 removed row, json round-trips 28 rows, every traced pc maps to a DWARF line (addr2line agrees), the probe fires all 4 hint rules and the saxpy hints match the golden, app mode ranks 2 kernels and agrees with the per-kernel table (saxpy and a branchy GEMV), a 48-wave GEMV walks every pc as often as the golden does, the budget gate passes its own numbers and fails -10%, the timeline page holds 4 lanes x 28 bars, app --kernel/--dispatch equal the app row, a cut trace warns about open waves, the megakernel barrier walks with 0 mismatches, --loops conserves the cycles, --top N cuts the app and --causes tables to N rows, --by-class conserves 12897 cycles and counts the issues as awk does, diff takes two app run dirs and its linear-memory alignment equals the table, att-capture turns the ATT failure into a kill within 5 s and refuses a 1 GB buffer, run_hsaco rejects bad input before touching HIP, the probe assembly equals its golden code and descriptor, a desynced walk exits 3, a kernel calling a device function walks 51180 issues through its 2 calls"
+# one file per concern in checks/ (each takes WW, default build/wavewait, and prints FAIL <step>: <reason>)
+for c in checks/*.sh; do bash "$c" || exit 1; done
+echo "ok wavewait: the cause of every issue equals an awk oracle over the packet dump and an empty trace says why, phone captures name alu and mem as the top causes of the alu and stream probes, phone-diff shows the alu share fall 64 -> 19 %, phone-budget passes its fixture and fails 10 % tighter, the alu binary disassembles to 25 instructions, Mali captures name alu, wait and branch, 28 instructions x 4 waves, aligned to the store, mojo == golden, causes conserve 12897 cycles, diff aligns 28/28 and flags 1 removed row, json round-trips 28 rows, every traced pc maps to a DWARF line (addr2line agrees), the probe fires all 4 hint rules and the saxpy hints match the golden, app mode ranks 2 kernels and agrees with the per-kernel table (saxpy and a branchy GEMV), a 48-wave GEMV walks every pc as often as the golden does, the budget gate passes its own numbers and fails -10%, the timeline page holds 4 lanes x 28 bars, app --kernel/--dispatch equal the app row, a cut trace warns about open waves, the megakernel barrier walks with 0 mismatches, --loops conserves the cycles, --top N cuts the app and --causes tables to N rows, --by-class conserves 12897 cycles and counts the issues as awk does, diff takes two app run dirs and its linear-memory alignment equals the table, att-capture turns the ATT failure into a kill within 5 s and refuses a 1 GB buffer, run_hsaco rejects bad input before touching HIP, the probe assembly equals its golden code and descriptor, a desynced walk exits 3, a kernel calling a device function walks 51180 issues through its 2 calls, the divergent hint counts executions as AMD's per-wave files do"
 mkdir -p .work; echo "$sha $(bsha)" > .work/check.ok

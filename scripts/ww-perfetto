@@ -8,15 +8,15 @@ set -euo pipefail
 [ $# -ge 3 ] || { echo "FAIL args: ww-perfetto DEV OUT K.cl [N=1500] [MB=1]" >&2; exit 2; }
 dev=$1 out=$2 k=$3 n=${4:-1500} mb=${5:-1}
 here=$(cd "$(dirname "$0")/.." && pwd)
+. "$here/scripts/ww-adb"
+ww_resolve "$dev" || exit 1  # DEV: a nickname (oneplus flip xiaomi) or any adb serial of an Adreno phone
+serial=$WW_SERIAL
 tp=${TP:-$here/.work/tools/perfetto/linux-amd64/trace_processor_shell}
 [ -x "$tp" ] || { echo "FAIL tp: no trace_processor_shell at $tp (gh release download v59.1 -R google/perfetto -p linux-amd64.zip)" >&2; exit 1; }
-case $dev in oneplus) model=HD1913 ;; xiaomi) model=25128PNA1C ;; flip) model=SM_F721B ;; *) echo "FAIL device: '$dev'" >&2; exit 2 ;; esac
-serial=$(adb devices -l | awk -v m="model:$model" '$0 ~ m {print $1; exit}')
-[ -n "$serial" ] || { echo "FAIL adb: $dev not attached" >&2; exit 1; }
 cc=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
 for b in wwk wwp; do [ "$here/build/$b" -nt "$here/tools/$b.c" ] || "$cc" -O2 -I "${KGSL_H:-$here/assets/adreno}" "$here/tools/$b.c" -o "$here/build/$b" -ldl; done
-A() { timeout "$1" adb -s "$serial" "${@:2}" 9>&-; }  # 9>&-: an adb call that has to start the adb server would hand it the phone lock for good
-mkdir -p "$out" ~/.cache/corewait; exec 9> ~/.cache/corewait/phone-"$serial".lock; flock -w "${LOCK_WAIT:-900}" 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+A() { ww_adb "$@"; }  # the lock fds are closed in every adb call: an adb call that has to start the adb server would hand it the phone lock for good
+mkdir -p "$out"; ww_lock || exit 1
 t=/data/local/tmp/ww tr=/data/misc/perfetto-traces/ww.pftrace b=$(basename "$k")
 A 20 shell "mkdir -p $t; : > $t/empty.list; rm -f $tr" && A 30 push "$here"/build/wwk "$here"/build/wwp "$k" "$here/tools/ww-gpu.pbtx" $t/ >/dev/null
 A 120 shell "(timeout 30 $t/wwp >/dev/null 2>&1 &); sleep 2; cat $t/ww-gpu.pbtx | perfetto --txt -c - -o $tr --background >/dev/null 2>&1; sleep 1

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ww-phone-sustain DEV OUT K.cl [SECS=60] [N=20] [-- WWK_ARGS]: sustained run of one OpenCL kernel with energy, oneplus only.
+# ww-phone-sustain DEV OUT K.cl [SECS=60] [N=20] [-- WWK_ARGS]: sustained run of one OpenCL kernel with energy. DEV: a nickname or any adb
+# serial (scripts/ww-adb); the PMIC zones below are the OnePlus ones: another phone ends in `FAIL zones` on the device, before any run.
 # No KGSL counter is reserved (empty list), so the long window is safe (docs/DEVICES.md Safety rules: never counters around a long kernel).
 # Phone side (detached, polled: every adb call stays under `timeout 90`): cool down to $COOL (default 42000 = 42 C on
 # gpuss-0-usr, 120 s cap), IDLE seconds of samples (default 15), then `wwk ... sus=SECS` under the same ~4 Hz sampler:
@@ -16,15 +17,15 @@ set -euo pipefail
 dev=$1 out=$2 k=$3; shift 3; secs=60 n=20
 [ "${1:-}" != -- ] && [ $# -gt 0 ] && { secs=$1; shift; }; [ "${1:-}" != -- ] && [ $# -gt 0 ] && { n=$1; shift; }; [ "${1:-}" = -- ] && shift; extra="$*"
 here=$(cd "$(dirname "$0")/.." && pwd)
-[ "$dev" = oneplus ] || { echo "FAIL device: '$dev' (the PMIC zones are checked on oneplus only)" >&2; exit 2; }
-serial=$(adb devices -l | awk '/model:HD1913/ {print $1; exit}')
-[ -n "$serial" ] || { echo "FAIL adb: $dev (HD1913) not attached" >&2; exit 1; }
+. "$here/scripts/ww-adb"
+ww_resolve "$dev" || exit 1
+serial=$WW_SERIAL
 ndk=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
 [ "$here/build/wwk" -nt "$here/tools/wwk.c" ] || (cd "$here" && "$ndk" -O2 -Wall -I "${KGSL_H:-$here/assets/adreno}" tools/wwk.c -o build/wwk -ldl) || { echo "FAIL build: wwk" >&2; exit 1; }
-A() { timeout "$1" adb -s "$serial" "${@:2}" 9>&-; }  # 9>&-: an adb call that has to start the adb server would hand it the phone lock for good
-mkdir -p "$out" ~/.cache/corewait; exec 9> ~/.cache/corewait/phone-"$serial".lock; flock -w "${LOCK_WAIT:-900}" 9 || { echo "FAIL lock: $dev busy" >&2; exit 1; }
+A() { ww_adb "$@"; }  # the lock fds are closed in every adb call: an adb call that has to start the adb server would hand it the phone lock for good
+mkdir -p "$out"; ww_lock || exit 1
 t=/data/local/tmp/ww b=$(basename "$k")
-note() { command -v phone-notify >/dev/null && timeout 30 phone-notify "$serial" wavewait "$1" wavewait >/dev/null 2>&1 9>&- || true; }  # tell the person holding the phone
+note() { command -v phone-notify >/dev/null && ww_host 30 phone-notify "$serial" wavewait "$1" wavewait >/dev/null 2>&1 || true; }  # tell the person holding the phone
 note "GPU energy run running on this phone: please leave it alone"; trap 'note "GPU energy run done"' EXIT
 cat > "$out/sus.sh" <<E
 cd $t; rm -f sus.done sus.txt sus.tsv

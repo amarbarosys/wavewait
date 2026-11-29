@@ -1,0 +1,4 @@
+List of devices attached
+ce56368f               offline usb:8-3 product:OnePlus7TPro_EEA model:HD1913 device:OnePlus7TPro transport_id:25
+adb-ce56368f-S7iQwp._adb-tls-connect._tcp device product:OnePlus7TPro_EEA model:HD1913 device:OnePlus7TPro transport_id:26
+

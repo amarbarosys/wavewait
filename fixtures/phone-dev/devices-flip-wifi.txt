@@ -1,0 +1,3 @@
+List of devices attached
+192.168.178.63:43633   device product:b4qxeea model:SM_F721B device:b4q transport_id:3
+

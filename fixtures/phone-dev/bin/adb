@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stub adb for checks/capture.sh: canned `adb devices -l` (STUB_DEVICES, default ../devices.txt) and the answer of the
+# resolver's getprop call and its node probe (../props/SERIAL, characters outside [A-Za-z0-9_.-] become _). Every call is appended to
+# STUB_LOG as "<parent command> adb ARGS": a parent other than `timeout` is a call without a host timeout.
+d=$(cd "$(dirname "$0")/.." && pwd)
+echo "$(ps -o comm= -p "$PPID" 2> /dev/null) adb $*" >> "${STUB_LOG:-/dev/null}"
+case ${1:-} in
+  devices) cat "${STUB_DEVICES:-$d/devices.txt}" ;;
+  -s)
+    s=$2; shift 2
+    if [ "${1:-}" = shell ]; then
+      case ${2:-} in *ro.serialno* | *kgsl-3d0*) f=$d/props/${s//[^A-Za-z0-9_.-]/_}; [ ! -f "$f" ] || cat "$f" ;; esac
+    fi ;;
+esac
+exit 0

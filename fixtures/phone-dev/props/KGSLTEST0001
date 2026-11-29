@@ -1,0 +1,5 @@
+psn=KGSLTEST0001
+plat=unlisted
+model=Test-K
+node=/dev/kgsl-3d0
+gpu_model=Adreno735v1

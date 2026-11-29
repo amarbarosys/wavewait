@@ -367,12 +367,12 @@ rm -rf "$nz"
 # label row of code.json is not its first row (the walk entered permute: 0 cycles, the mismatches not shown), s_swappc_b64 jumps to
 # the pc its sgpr pair holds (the 2nd call reuses the pair), s_setpc_b64 s[30:31] returns. AMD stitched 51181 instructions (1 s_endpgm)
 cz=$(mktemp -d); cp -r fixtures/app_call/. "$cz/"; find "$cz" -name '*.gz' -exec gunzip {} +
-./build/wavewait app "$cz" | grep -qE '^baro_miner_quantus_quantus_sea[^ ]+ +781698 +1 .* 0 +0 +4$' || { echo "FAIL call: dispatch 4 is not the search kernel at 781698 cycles, 0 mism"; exit 1; }
+./build/wavewait app "$cz" | grepq -E '^baro_miner_quantus_quantus_sea[^ ]+ +781698 +1 .* 0 +0 +4$' || { echo "FAIL call: dispatch 4 is not the search kernel at 781698 cycles, 0 mism"; exit 1; }
 ./build/wavewait app "$cz" --dispatch 4 --json > "$cz/w.json" || { echo "FAIL call: dispatch 4 --json"; exit 1; }
 got=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["rows"]; print(sum(x["waves"] for x in r), sum(x["waves"] == 2 for x in r if x["pc"] < 0x37800), sum(x["csum"] for x in r))' "$cz/w.json")
 [ "$got" = "51180 25505 781698" ] || { echo "FAIL call: walked '$got', want 51180 issues (AMD 51181 - s_endpgm), 25505 permute rows issued twice, 781698 cycles"; exit 1; }
 ./build/wavewait app "$cz" --dispatch 4 --causes --top 1 | grep -A2 '^cycles by function:' | awk '$3 ~ /_permute_/{p=$1} $3 ~ /_quantus_sea/{k=$1} END{exit !(p + k == 781698 && p > 0 && k > 0)}' || { echo "FAIL call: cycles by function do not sum to 781698 over permute and the kernel"; exit 1; }
-./build/wavewait app "$cz" --dispatch 4 --exposed --top 1 | grep -q 'the code object allows 16 ' || { echo "FAIL call: occupancy not matched to the kernel the waves enter"; exit 1; }
+./build/wavewait app "$cz" --dispatch 4 --exposed --top 1 | grepq 'the code object allows 16 ' || { echo "FAIL call: occupancy not matched to the kernel the waves enter"; exit 1; }
 # no label row: the walk enters the lowest function, loses the wave at its first packet, and says so (exit 3), not "0 cycles, 0 mism"
 sed -i 's/\["; [^]]*\],//' "$cz"/ui_output_*/code.json
 rc=0; o=$(./build/wavewait app "$cz") || rc=$?; [ "$rc" = 3 ] && grep -qE ' 0 +1 +- +0 +1 +4$' <<<"$o" || { echo "FAIL call: a walk that lost every wave shows mism 0, exit $rc"; exit 1; }

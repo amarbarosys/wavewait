@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 . "$here/scripts/ww-adb"
 # DEV: a nickname (oneplus xiaomi flip) or any adb serial of an Adreno phone. WW_CONNECT=IP:PORT: a phone on wireless adb. A listing without
 # the phone is retried (another lane restarts the adb server: the phone is back a few seconds later).
-ww_resolve "$dev" || exit 1
+WW_ADB_TRIES=${WW_ADB_TRIES:-4} ww_resolve "$dev" || exit 1
 serial=$WW_SERIAL gid=$WW_GPU_ID zone=$([ "$WW_GEN" = a6xx ] && echo gpuss-0-usr || echo gpuss-0)
 ndk=${NDK:-/opt/android-sdk/ndk/29.0.13113456}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
 [ "$here/build/wwk" -nt "$here/tools/wwk.c" ] || (cd "$here" && "$ndk" -O2 -Wall -I "${KGSL_H:-$here/assets/adreno}" tools/wwk.c -o build/wwk -ldl) || { echo "FAIL build: wwk" >&2; exit 1; }

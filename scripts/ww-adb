@@ -13,7 +13,7 @@
 #                    by adb serial still exclude, the lock of every adb serial of that phone, LOCK_ID and FLIP_SERIAL. Waits LOCK_WAIT s (900).
 #   ww_adb SECS ARGS adb -s WW_SERIAL ARGS under host timeout, the lock fds closed (a restarted adb server must not keep the lock)
 #   ww_host SECS CMD any other host command under timeout with the lock fds closed
-# Env: WW_ADB_TRIES (4: a listing without the phone is retried every 4 s, another lane may restart the adb server), WW_CONNECT=IP:PORT.
+# Env: WW_ADB_TRIES (2: a listing without the phone is tried again after 4 s, another lane may restart the adb server), WW_CONNECT=IP:PORT.
 # Safety rules of docs/DEVICES.md: every adb call runs under timeout; this file reads sysfs, it never writes to it.
 
 ww_nick() {  # NICKNAME or MODEL -> WW_MODEL WW_GEN WW_GPU_ID, 1 when it is neither
@@ -48,14 +48,14 @@ ww_resolve() {
   WW_DEV=$dev WW_NICK= WW_ERR= WW_SERIAL= WW_PSN= WW_MODEL= WW_GEN= WW_GPU_ID=0 WW_LOCK= WW_ALIASES=()
   if ww_nick "$dev"; then nick=$dev; mkey=${WW_MODEL//-/_}; else mkey=${dev//-/_}; fi
   [ -z "${WW_CONNECT:-}" ] || timeout 10 adb connect "$WW_CONNECT" > /dev/null 2>&1 || true  # a phone on wireless adb
-  for ((try = 1; try <= ${WW_ADB_TRIES:-4}; try++)); do
+  for ((try = 1; try <= ${WW_ADB_TRIES:-2}; try++)); do
     list=$(timeout 20 adb devices -l 2> /dev/null < /dev/null | awk 'NR > 1 && NF >= 2 {m = ""; st = $2; for (i = 3; i <= NF; i++) { if ($i ~ /^model:/) m = substr($i, 7); if (st == "no" && $i == "permissions") st = "no permissions" } print $1 "\t" st "\t" m}' || true)
     # entries named by DEV: its serial, or its model (nickname or model string)
     seeds=$(awk -F'\t' -v d="$dev" -v m="$mkey" '$1 == d || ($3 != "" && $3 == m)' <<<"$list")
     usable=$(awk -F'\t' '$2 == "device"' <<<"$seeds")
     [ -z "$usable" ] || break
     [ -z "$seeds" ] || break  # listed but not usable: the state will not change in 4 s (offline, unauthorized)
-    [ "$try" -ge "${WW_ADB_TRIES:-4}" ] || sleep 4
+    [ "$try" -ge "${WW_ADB_TRIES:-2}" ] || sleep 4
   done
   if [ -z "$usable" ] && [ -z "$seeds" ]; then  # DEV may be a ro.serialno whose only transport has another adb serial
     while IFS=$'\t' read -r s st m; do

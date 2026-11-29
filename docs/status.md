@@ -38,7 +38,7 @@
   `probes/golden/` in `check.sh`. `tools/from-att.sh` builds the pc map with `tools/pcmap.awk`. UNVERIFIED on the GPU: `run_hsaco`
   and the probes were built and checked on the CPU only; the first run is `tools/att-capture.sh .work/att/bank -- tools/run_hsaco
   build/probes/bank.hsaco bank 192 32 128` (waves of several workgroups may share CU 3 and perturb a single-wave probe).
-  [Closed on 2026-11-29 for `run_hsaco` and 13 of the 14 probes; `hunt_nop_sleep` stays UNVERIFIED: see the entry of that date.]
+  [Closed on 2026-11-29 for `run_hsaco` and 13 of the 14 probes; `hunt_nop_sleep`: see the entries of that date.]
 - 2026-11-12: a kernel that calls a non-inlined device function walks (baro-miner quantus_search -> permute, 221 KB): the code.json label row is found wherever it sits, `s_swappc_b64` is a jump to the pc its sgpr pair holds, lost walks show their mismatches. `--causes` prints `cycles by function`. Full capture: 802869089 cycles, 35007120 issues = AMD - 1 per wave. Fixture `fixtures/app_call` (1 wave, cut by `tools/att-trim.sh`). Rules: `docs/rules.md`.
 - 2026-11-29 (live GPU, `tools/check-live-gpu.sh`, gfx1100, ROCm 7.2.4): `run_hsaco` and the probes ran on the GPU for the first time since they were
   rewritten. Steps: `saxpy` PASS (`PASS saxpy: 28 rows, mism 0, oracle ok`; 8 waves on CU 3, AMD's per-wave and per-pc checks agree),
@@ -54,3 +54,10 @@
   and 13 of 14 probes are verified; `hunt_nop_sleep` stays UNVERIFIED. `gap_exec0` once had no wave on CU 3 in a capture and landed
   in the next three: `check-live-gpu.sh` captures a probe up to 3 times when CU 3 got none. Under `rocprofv3 --kernel-trace` a
   192 x 256 spin kernel of 1 s took 5 to 10 s (its workgroups did not all become resident); `examples/saxpy_loop.hip` uses 48 x 128.
+- 2026-11-29 (v1.3.0 merge): causes are decided per issue (`checks/causes.sh`: an awk oracle over `WAVEWAIT_PACKETS=all`);
+  the walk reads flat per-pc lists (32 MB `.att` through `app`: 1.54 s -> 0.95 s, 68.2 -> 71.6 MB, best of 5); branch
+  executions are counted (op 4). The CLI has one strict parser, `FAIL args` / `FAIL input` with exit 1 and `--json` for
+  every output (`checks/cli.sh`). `hunt_nop_sleep` walked 0 waves because pass 1 kept a blob only after an INST packet;
+  fixed, and its GPU capture is `fixtures/app_nop` (5 rows equal to AMD's stats csv). A fresh live `probes` run on the
+  merged tree is PENDING (queued behind a 24 GB GPU job). Phones at merge time: only the Flip4 on wireless (resolve-only:
+  psn R5CTB2LHPDE, the USB lock); oneplus and samsung PENDING.

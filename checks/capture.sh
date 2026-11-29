@@ -49,10 +49,14 @@ warm() {  # NAME [ENV=V...]
 printf '#!/bin/sh\necho "$*" >> %s/rocargs\nwhile [ $# -gt 0 ]; do case $1 in -d) d=$2;; --att) att=1;; esac; shift; done\nmkdir -p $d\nif [ -n "$att" ]; then cp -r %s/fixtures/app/. $d/; else cp "${FAKE_CSV:-%s/fixtures/rank/1_kernel_trace.csv}" $d/1_kernel_trace.csv; fi\n' "$root/$T" "$root" "$root" > "$T/fake-warm"
 chmod +x "$T/fake-warm"
 warm top
-top=$(sed -nE '/^ *[0-9.]+%/{s/^ *[0-9.]+% +[0-9.]+ +[0-9]+ +[0-9.]+ +[0-9]+ +(.*)$/\1/p;q}' <<<"$("$WW" rank fixtures/rank)")
+top=$(sed -nE '/^ *[0-9.]+%/{s/^ *[0-9.]+% +[0-9.]+ +[0-9]+ +[0-9.]+ +[0-9]+ +(.*)$/\1/p;q}' <<<"$("$WW" rank fixtures/rank --wide)")
 [ "$rc" = 0 ] && has "warm: ${top:-?} iteration 3 of 5" || no warm "fixtures/rank: want 'warm: <top kernel> iteration 3 of 5' (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-300)"
 a=$(grep -- '--att ' "$T/rocargs" || true)
 [[ $a == *"--kernel-include-regex"* && $a == *"--kernel-iteration-range [3-3]"* ]] || no warm "pass 2 must receive --kernel-include-regex and --kernel-iteration-range [3-3]: '$a'"
+# the regex must match the kernel's full name in the kernel trace (rank's text cuts long names with ...)
+re=$(sed -E 's/.*--kernel-include-regex //; s/ (-d|--kernel-iteration-range) .*//' <<<"$a")
+full=$(awk -F'"' '{for (i = 1; i <= NF; i++) if ($i ~ /^Cijk_Ailk/) {print $i; exit}}' fixtures/rank/1_kernel_trace.csv)
+[ -n "$full" ] && [[ $full =~ $re ]] || no warm "pass 2's --kernel-include-regex '$re' does not match the full kernel name '${full:-?}'"
 warm pick ATT_KERNEL=miopenSp3
 [ "$rc" = 0 ] && has "warm: miopenSp3AsmConv_v30_3_1_gfx11_fp32_f2x3_stride1 iteration 3 of 5" || no warm "ATT_KERNEL=miopenSp3 must pick that kernel (exit $rc): $(tr '\n' '|' <<<"$out" | cut -c1-300)"
 head -2 fixtures/rank/1_kernel_trace.csv > "$T/one.csv"

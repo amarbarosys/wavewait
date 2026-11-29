@@ -32,7 +32,7 @@ rc=0; { wait "$pid"; } 2> /dev/null || rc=$?
 kill -KILL -- "-$pid" 2> /dev/null || true
 [ "$rc" != 137 ] || { echo "FAIL warm: pass 1 killed after $tmo s (ATT_TIMEOUT), log $log"; exit 1; }
 [ "$rc" = 0 ] || { echo "FAIL warm: pass 1 rocprofv3 exit $rc, log $log"; exit 1; }
-rank=$("$wwb" rank "$run.rank" 2>&1) || { echo "FAIL warm: wavewait rank $run.rank: $(head -1 <<<"$rank")"; exit 1; }
+rank=$("$wwb" rank "$run.rank" --wide 2>&1)  # --wide: the full kernel names (the text cuts them to the terminal width) || { echo "FAIL warm: wavewait rank $run.rank: $(head -1 <<<"$rank")"; exit 1; }
 # rank rows: share ms n avg-us mid kernel (kernel names hold spaces): n, mid and the name, tab separated
 rows=$(sed -nE 's/^ *[0-9.]+% +[0-9.]+ +([0-9]+) +[0-9.]+ +([0-9]+) +(.*)$/\1\t\2\t\3/p' <<<"$rank")
 pick=$(awk -F'\t' -v re="${ATT_KERNEL:-}" 're == "" || $3 ~ re {print; exit}' <<<"$rows")
